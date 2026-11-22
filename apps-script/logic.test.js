@@ -304,6 +304,90 @@ test('findDuplicate matches normalized URLs', () => {
   assert.equal(logic.findDuplicate(items, 'not a url'), null);
 });
 
+test('canonicalUrl treats tracking and host aliases as the same page', () => {
+  const same = [
+    [
+      'https://www.threads.com/@abi55676/post/DVfdV5-k0vG',
+      'http://threads.net/@abi55676/post/DVfdV5-k0vG/',
+      'https://www.threads.com/@abi55676/post/DVfdV5-k0vG?hl=zh-tw',
+      'https://www.threads.com/@abi55676/post/DVfdV5-k0vG?xmt=AQG0cA36nMx#frag',
+    ],
+    [
+      'https://www.instagram.com/reel/De6tpUviAvr/',
+      'https://m.instagram.com/reel/De6tpUviAvr/?vrfl=aWpxaDJudjIyamF0',
+      'https://www.instagram.com/reel/De6tpUviAvr/?igsh=abc&igshid=def',
+    ],
+    [
+      'https://www.facebook.com/share/p/abc123/',
+      'https://m.facebook.com/share/p/abc123/?mibextid=wwXIfr',
+      'https://fb.com/share/p/abc123/?fbclid=IwAR123',
+    ],
+    [
+      'https://x.com/user/status/12345',
+      'https://twitter.com/user/status/12345?s=20&t=abc',
+      'https://mobile.twitter.com/user/status/12345/',
+    ],
+    [
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      'http://youtube.com/watch?v=dQw4w9WgXcQ&si=ShareTracking',
+      'https://www.youtube.com/watch?si=xxx&v=dQw4w9WgXcQ',
+    ],
+    [
+      'https://example.com/a',
+      'http://www.example.com/a/',
+      'https://example.com/a?utm_source=x&utm_medium=social',
+      'https://example.com/a?fbclid=IwAR#section',
+    ],
+  ];
+  for (const group of same) {
+    const keys = group.map((url) => logic.canonicalUrl(url));
+    for (const key of keys) {
+      assert.ok(key, group[0]);
+      assert.equal(key, keys[0], `${group[0]} vs key`);
+    }
+  }
+});
+
+test('canonicalUrl keeps meaningful query params and does not merge different pages', () => {
+  const different = [
+    ['https://www.youtube.com/watch?v=aaaa', 'https://www.youtube.com/watch?v=bbbb'],
+    ['https://www.youtube.com/watch?v=aaaa&t=30', 'https://www.youtube.com/watch?v=aaaa&t=60'],
+    ['https://www.facebook.com/photo?fbid=111&set=pcb.1', 'https://www.facebook.com/photo?fbid=222&set=pcb.1'],
+    ['https://www.facebook.com/story.php?story_fbid=1&id=9', 'https://www.facebook.com/story.php?story_fbid=2&id=9'],
+    ['https://www.threads.com/@a/post/AAA', 'https://www.threads.com/@a/post/BBB'],
+    ['https://www.instagram.com/p/AAAA/', 'https://www.instagram.com/p/BBBB/'],
+    ['https://example.com/path?q=1', 'https://example.com/path?q=2'],
+    ['https://m.wikipedia.org/wiki/Tea', 'https://www.wikipedia.org/wiki/Tea'],
+    ['https://youtu.be/dQw4w9WgXcQ', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'],
+  ];
+  for (const [a, b] of different) {
+    const left = logic.canonicalUrl(a);
+    const right = logic.canonicalUrl(b);
+    assert.ok(left && right, a);
+    assert.notEqual(left, right, `${a} should not match ${b}`);
+  }
+  assert.equal(logic.canonicalUrl('javascript:alert(1)'), '');
+  assert.equal(logic.canonicalUrl('not a url'), '');
+
+  // Saved URL itself is unchanged by parseAddFields except existing normalizeUrl rules.
+  const added = logic.parseAddFields({ url: 'https://www.threads.com/@user/post/Abc?utm_source=x' });
+  assert.equal(added.ok, true);
+  assert.equal(added.fields.url, 'https://www.threads.com/@user/post/Abc?utm_source=x');
+});
+
+test('findDuplicate and groupDuplicateItems use canonical comparison', () => {
+  const items = [
+    sampleItem({ id: 'id-1', url: 'https://www.threads.com/@abi55676/post/DVfdV5-k0vG' }),
+    sampleItem({ id: 'id-2', url: 'https://www.threads.com/@abi55676/post/DVfdV5-k0vG?hl=zh-tw' }),
+    sampleItem({ id: 'id-3', url: 'https://example.com/other' }),
+  ];
+  assert.equal(logic.findDuplicate(items, 'http://threads.net/@abi55676/post/DVfdV5-k0vG?xmt=1').id, 'id-1');
+  const groups = logic.groupDuplicateItems(items);
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].map((item) => item.id), ['id-1', 'id-2']);
+  assert.equal(logic.groupDuplicateItems(items.slice(2)).length, 0);
+});
+
 test('applyUpdate edits provided user fields and bumps updatedAt', () => {
   const original = sampleItem();
   const renamed = logic.applyUpdate(original, { note: '  keep  ', tags: 'a, b' }, LATER);

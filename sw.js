@@ -1,8 +1,9 @@
-var CACHE = 'mnemosyne-shell-v38';
+var CACHE = 'mnemosyne-shell-v39';
 var SHELL = [
   './index.html',
   './styles.css',
   './app.js',
+  './apps-script/logic.js',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',

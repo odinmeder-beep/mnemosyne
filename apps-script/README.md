@@ -106,7 +106,7 @@ await fetch(YOUR_EXEC_URL, {
 | `update` | `id`，加上要改的欄位 | `{ "ok": true, "item": { ... } }` |
 | `delete` | `id` | `{ "ok": true, "id": "..." }` |
 
-同一網址再 `add` 一次時，回傳原本那筆，並帶 `"duplicate": true`，不會新增第二筆。比對前會去掉結尾斜線、`#` 片段，以及網址裡的帳號密碼。
+同一網址再 `add` 一次時，回傳原本那筆，並帶 `"duplicate": true`，不會新增第二筆。比對時會先把網址正規化：http 和 https、www、常見手機版前綴、結尾斜線、`#` 片段、帳號密碼，以及 utm、fbclid 這類追蹤參數都會忽略；threads.net 和 threads.com、x.com 和 twitter.com 視為同一個站。存進去的網址本身不會改。
 
 `platform` 依網址自動判斷：`threads`（threads.net、threads.com）、`instagram`、`facebook`、`x`（x.com、twitter.com），其他是 `web`。標題和摘要從網頁的 `og:title`、`og:description`、`twitter:title`、`twitter:description`、`<title>`、`meta description` 讀取。網站擋下或讀取失敗時，這兩欄留空，連結仍會存起來。
 

@@ -243,6 +243,12 @@
         <input id="manage-tag-search" type="search" placeholder="搜尋標籤" autocomplete="off">
         <div id="manage-tag-list" class="manage-list"></div>
       </div>
+
+      <details class="manage-section manage-dups" id="manage-dups-box">
+        <summary>重複的收藏</summary>
+        <p class="hint">同一個網址如果多存了幾次，會出現在這裡。選要留下的那則，再刪掉其他則。不會自動刪除。</p>
+        <div id="manage-dup-list"></div>
+      </details>
     </section>
   </div>
 
@@ -294,6 +300,7 @@
     </form>
   </dialog>
 
+  <script src="./apps-script/logic.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

@@ -921,6 +921,63 @@ body:has(dialog[open]) {
   text-align: center;
 }
 
+.manage-dups {
+  margin-top: 0.5rem;
+}
+.manage-dups summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+.manage-dups .hint {
+  margin: 0.7rem 0 0.4rem;
+}
+.dup-group {
+  border-top: 1px solid var(--line);
+  padding: 0.85rem 0 0.4rem;
+}
+.dup-group:first-child {
+  border-top: none;
+  padding-top: 0.2rem;
+}
+.dup-group-title {
+  margin: 0 0 0.6rem;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.dup-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.45rem 0.15rem;
+  cursor: pointer;
+}
+.dup-item input {
+  margin-top: 0.35rem;
+  flex-shrink: 0;
+}
+.dup-item-body {
+  min-width: 0;
+  flex: 1;
+}
+.dup-item-title {
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.dup-item-meta,
+.dup-item-note {
+  margin-top: 0.15rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.dup-actions {
+  margin: 0.4rem 0 0.2rem;
+}
+
 /* 標題列：圓形圖示按鈕 */
 header > div:first-child { min-width: 0; }
 .header-actions { flex-wrap: nowrap; align-items: center; flex: none; }

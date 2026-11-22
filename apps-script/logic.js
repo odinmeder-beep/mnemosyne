@@ -101,6 +101,9 @@ var Mnemosyne = (function () {
     return {
       href: scheme + '://' + hostname + (port ? ':' + port : '') + pathname + (match[4] || ''),
       hostname: hostname,
+      pathname: pathname,
+      search: match[4] || '',
+      port: port,
     };
   }
 
@@ -125,6 +128,181 @@ var Mnemosyne = (function () {
   function normalizeUrl(input) {
     var parsed = parseHttpUrl(input);
     return parsed ? parsed.href : '';
+  }
+
+  var TRACKING_PARAMS = {
+    fbclid: true,
+    gclid: true,
+    gclsrc: true,
+    dclid: true,
+    gbraid: true,
+    wbraid: true,
+    msclkid: true,
+    twclid: true,
+    ttclid: true,
+    yclid: true,
+    li_fat_id: true,
+    mc_cid: true,
+    mc_eid: true,
+    _hsenc: true,
+    _hsmi: true,
+    mibextid: true,
+    __cft__: true,
+    __tn__: true,
+    igsh: true,
+    igshid: true,
+    ig_rid: true,
+    xmt: true,
+    slof: true,
+    si: true,
+    ref: true,
+    ref_src: true,
+    ref_url: true,
+    fb_ref: true,
+    fb_source: true,
+    _ga: true,
+    _gl: true,
+    srsltid: true,
+    gad_source: true,
+    gad_campaignid: true,
+    vrfl: true,
+    xtok: true,
+  };
+
+  var SOCIAL_TRACKING_PARAMS = {
+    s: true,
+    t: true,
+    hl: true,
+  };
+
+  function decodeQueryName(name) {
+    try {
+      return decodeURIComponent(String(name).replace(/\+/g, ' '));
+    } catch (err) {
+      return String(name);
+    }
+  }
+
+  function canonicalHost(hostname) {
+    var h = String(hostname || '').toLowerCase();
+    if (h.indexOf('www.') === 0) h = h.slice(4);
+    if (h.indexOf('m.') === 0) {
+      var afterM = h.slice(2);
+      if (
+        hostIs(afterM, 'threads.net') ||
+        hostIs(afterM, 'threads.com') ||
+        hostIs(afterM, 'instagram.com') ||
+        hostIs(afterM, 'facebook.com') ||
+        hostIs(afterM, 'fb.com') ||
+        hostIs(afterM, 'x.com') ||
+        hostIs(afterM, 'twitter.com')
+      ) {
+        h = afterM;
+      }
+    }
+    if (h.indexOf('mobile.') === 0) {
+      var afterMobile = h.slice(7);
+      if (
+        hostIs(afterMobile, 'twitter.com') ||
+        hostIs(afterMobile, 'x.com') ||
+        hostIs(afterMobile, 'facebook.com')
+      ) {
+        h = afterMobile;
+      }
+    }
+    if (h === 'threads.com' || hostIs(h, 'threads.com')) {
+      h = h === 'threads.com' ? 'threads.net' : h.slice(0, -'threads.com'.length) + 'threads.net';
+    }
+    if (h === 'twitter.com' || hostIs(h, 'twitter.com')) {
+      h = h === 'twitter.com' ? 'x.com' : h.slice(0, -'twitter.com'.length) + 'x.com';
+    }
+    if (h === 'instagr.am' || hostIs(h, 'instagr.am')) {
+      h = h === 'instagr.am' ? 'instagram.com' : h.slice(0, -'instagr.am'.length) + 'instagram.com';
+    }
+    if (h === 'fb.com' || hostIs(h, 'fb.com')) {
+      h = h === 'fb.com' ? 'facebook.com' : h.slice(0, -'fb.com'.length) + 'facebook.com';
+    }
+    return h;
+  }
+
+  function isSocialCompareHost(host) {
+    return (
+      host === 'threads.net' ||
+      hostIs(host, 'threads.net') ||
+      host === 'instagram.com' ||
+      hostIs(host, 'instagram.com') ||
+      host === 'facebook.com' ||
+      hostIs(host, 'facebook.com') ||
+      host === 'x.com' ||
+      hostIs(host, 'x.com')
+    );
+  }
+
+  function isTrackingParam(name, host) {
+    var n = decodeQueryName(name).toLowerCase();
+    if (n.indexOf('utm_') === 0) return true;
+    if (Object.prototype.hasOwnProperty.call(TRACKING_PARAMS, n)) return true;
+    if (Object.prototype.hasOwnProperty.call(SOCIAL_TRACKING_PARAMS, n) && isSocialCompareHost(host)) {
+      return true;
+    }
+    return false;
+  }
+
+  function filterSearch(search, host) {
+    if (!search) return '';
+    var raw = search.charAt(0) === '?' ? search.slice(1) : search;
+    if (!raw) return '';
+    var kept = [];
+    var parts = raw.split('&');
+    var i;
+    for (i = 0; i < parts.length; i++) {
+      if (!parts[i]) continue;
+      var eq = parts[i].indexOf('=');
+      var name = eq === -1 ? parts[i] : parts[i].slice(0, eq);
+      var value = eq === -1 ? '' : parts[i].slice(eq + 1);
+      if (isTrackingParam(name, host)) continue;
+      kept.push({ raw: parts[i], name: name, value: value, sort: decodeQueryName(name).toLowerCase() });
+    }
+    kept.sort(function (a, b) {
+      if (a.sort < b.sort) return -1;
+      if (a.sort > b.sort) return 1;
+      if (a.value < b.value) return -1;
+      if (a.value > b.value) return 1;
+      return 0;
+    });
+    if (!kept.length) return '';
+    return '?' + kept.map(function (part) { return part.raw; }).join('&');
+  }
+
+  // Compare-only: does not change the URL that gets saved.
+  function canonicalUrl(input) {
+    var parsed = parseHttpUrl(input);
+    if (!parsed) return '';
+    var host = canonicalHost(parsed.hostname);
+    var search = filterSearch(parsed.search, host);
+    return 'https://' + host + (parsed.port ? ':' + parsed.port : '') + parsed.pathname + search;
+  }
+
+  function groupDuplicateItems(items) {
+    var groups = {};
+    var order = [];
+    var list = items || [];
+    var i;
+    for (i = 0; i < list.length; i++) {
+      var item = list[i];
+      var key = canonicalUrl(item && item.url);
+      if (!key) continue;
+      if (!Object.prototype.hasOwnProperty.call(groups, key)) {
+        groups[key] = [];
+        order.push(key);
+      }
+      groups[key].push(item);
+    }
+    var result = [];
+    for (i = 0; i < order.length; i++) {
+      if (groups[order[i]].length > 1) result.push(groups[order[i]]);
+    }
+    return result;
   }
 
   function decodeHtmlEntities(text) {
@@ -707,10 +885,10 @@ var Mnemosyne = (function () {
   }
 
   function findDuplicate(items, url) {
-    var target = normalizeUrl(url);
+    var target = canonicalUrl(url);
     if (!target) return null;
     for (var i = 0; i < items.length; i++) {
-      if (normalizeUrl(items[i].url) === target) return items[i];
+      if (canonicalUrl(items[i].url) === target) return items[i];
     }
     return null;
   }
@@ -944,6 +1122,8 @@ var Mnemosyne = (function () {
     FETCH_REQUEST: FETCH_REQUEST,
     detectPlatform: detectPlatform,
     normalizeUrl: normalizeUrl,
+    canonicalUrl: canonicalUrl,
+    groupDuplicateItems: groupDuplicateItems,
     extractMeta: extractMeta,
     previewFromFetch: previewFromFetch,
     pickImageBackfill: pickImageBackfill,

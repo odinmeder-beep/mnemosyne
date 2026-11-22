@@ -227,7 +227,26 @@ function flushPendingOps() {
 }
 
 function findSavedByUrl(url) {
-  return items.filter(function (item) { return item.url === url && !String(item.id).startsWith('local-'); })[0];
+  var target = Mnemosyne.canonicalUrl(url);
+  if (!target) return null;
+  for (var i = 0; i < items.length; i++) {
+    if (Mnemosyne.canonicalUrl(items[i].url) === target) return items[i];
+  }
+  return null;
+}
+
+function formatItemDate(value) {
+  if (!value) return '沒有日期';
+  var date = new Date(value);
+  if (isNaN(date.getTime())) return '沒有日期';
+  return dateFormat.format(date);
+}
+
+function itemCategoryLabel(item) {
+  var cats = item && item.category;
+  if (Array.isArray(cats)) return cats.filter(Boolean).join('、') || '沒有分類';
+  if (typeof cats === 'string' && cats.trim()) return cats;
+  return '沒有分類';
 }
 
 // Save a new item on the phone first, show it right away, then send it in the background.
@@ -322,6 +341,8 @@ var manageTagList = document.getElementById('manage-tag-list');
 var manageTagSearch = document.getElementById('manage-tag-search');
 var manageNewTagInput = document.getElementById('manage-new-tag-name');
 var manageNewTagAddBtn = document.getElementById('manage-new-tag-add');
+var manageDupList = document.getElementById('manage-dup-list');
+var manageDupsBox = document.getElementById('manage-dups-box');
 var catDialogTitle = document.getElementById('cat-dialog-title');
 var catCreateBtn = document.getElementById('cat-create');
 var tagDialog = document.getElementById('tag-dialog');
@@ -1825,6 +1846,95 @@ function showManage() {
 function renderManageView() {
   renderManageCategoryList();
   renderManageTagList();
+  renderManageDupList();
+}
+
+function renderManageDupList() {
+  if (!manageDupList) return;
+  manageDupList.replaceChildren();
+  var groups = Mnemosyne.groupDuplicateItems(items);
+  if (!groups.length) {
+    var emptyEl = document.createElement('p');
+    emptyEl.className = 'manage-empty';
+    emptyEl.textContent = '沒有重複的收藏';
+    manageDupList.appendChild(emptyEl);
+    return;
+  }
+  if (manageDupsBox && !manageDupsBox.open) manageDupsBox.open = true;
+  groups.forEach(function (group, groupIndex) {
+    var sorted = group.slice().sort(function (a, b) {
+      var left = a.createdAt || '';
+      var right = b.createdAt || '';
+      if (left === right) return 0;
+      if (!left) return 1;
+      if (!right) return -1;
+      return left < right ? -1 : 1;
+    });
+    var box = document.createElement('div');
+    box.className = 'dup-group';
+    box.dataset.group = String(groupIndex);
+
+    var heading = document.createElement('h4');
+    heading.className = 'dup-group-title';
+    heading.textContent = '這 ' + sorted.length + ' 則是同一個網址';
+    box.appendChild(heading);
+
+    sorted.forEach(function (item, index) {
+      var row = document.createElement('label');
+      row.className = 'dup-item';
+      var radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'dup-keep-' + groupIndex;
+      radio.value = item.id;
+      radio.checked = index === 0;
+      var body = document.createElement('div');
+      body.className = 'dup-item-body';
+      var title = document.createElement('div');
+      title.className = 'dup-item-title';
+      title.textContent = item.title || item.url || '沒有標題';
+      var meta = document.createElement('div');
+      meta.className = 'dup-item-meta';
+      meta.textContent = itemCategoryLabel(item) + ' · ' + formatItemDate(item.createdAt);
+      body.appendChild(title);
+      body.appendChild(meta);
+      if (item.note) {
+        var note = document.createElement('div');
+        note.className = 'dup-item-note';
+        note.textContent = item.note;
+        body.appendChild(note);
+      }
+      row.appendChild(radio);
+      row.appendChild(body);
+      box.appendChild(row);
+    });
+
+    var actions = document.createElement('div');
+    actions.className = 'dup-actions';
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ghost';
+    btn.textContent = '刪掉其他則';
+    btn.addEventListener('click', function () {
+      var selected = box.querySelector('input[type="radio"]:checked');
+      var keepId = selected ? selected.value : sorted[0].id;
+      var keep = sorted.filter(function (item) { return item.id === keepId; })[0] || sorted[0];
+      var removeIds = sorted.filter(function (item) { return item.id !== keep.id; }).map(function (item) { return item.id; });
+      if (!removeIds.length) return;
+      openConfirmAction(
+        '確定要刪掉其他 ' + removeIds.length + ' 則嗎？會留下「' + (keep.title || '這則珍藏') + '」。',
+        '刪除後不會留在清單裡。',
+        function () {
+          removeIds.forEach(function (id) { applyLocalDelete(id); });
+          return flushPendingOps().then(function () {
+            renderManageView();
+          });
+        }
+      );
+    });
+    actions.appendChild(btn);
+    box.appendChild(actions);
+    manageDupList.appendChild(box);
+  });
 }
 
 function renderManageCategoryList() {
