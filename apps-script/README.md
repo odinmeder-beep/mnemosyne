@@ -145,3 +145,23 @@ curl -L -sS -X POST "YOUR_EXEC_URL" -H "Content-Type: text/plain;charset=utf-8" 
 3. **部署** → **管理部署作業** → **編輯**（鉛筆）→ 版本選 **新版本** → **部署**。網址維持不變。
 
 第一次讀取分類時，若分頁是空的，會用你收藏裡已經出現過的分類名稱自動建立，並配上預設顏色。一則收藏可以有多個分類，存在原本的 `category` 欄，用 `; ` 分開，例如 `好笑的😄; AI的👩‍💻`。
+
+## AI 自動分類
+
+沒有分類的收藏，可以請 Gemini 從你現有的分類裡挑一個。看不出來的會留空，不會新增分類，也不會改掉你已經分好的。
+
+1. 把 `Code.gs`、`logic.js`、`appsscript.json` 再貼上一次，存檔。`appsscript.json` 多了三個權限：讀寫這份試算表、連到外部網址（呼叫 Gemini）、建立觸發器。
+2. 函式選 `installDailyTrigger`，按 **執行**，依畫面授權新的權限。這會建立每天凌晨 3 點左右跑一次的觸發器；已經有了就不會重複建立。
+3. **部署** → **管理部署作業** → **編輯**（鉛筆）→ 版本選 **新版本** → **部署**。網址維持不變。
+4. Gemini 金鑰放在指令碼屬性 `GEMINI_API_KEY`，不要放進程式碼。可以在專案設定手動新增，或用 `setGeminiKey` 動作送進去（用檔案送，不要把金鑰打在指令列上）。
+
+| action | 額外欄位 | 成功時 |
+| --- | --- | --- |
+| `autoCategorize` | 無 | `{ "ok": true, "classified": 3, "unsure": 1, "remaining": 1, "stopped": "" }`。`stopped` 是 `rate_limit` 或 `error` 代表中途停下，之後再跑 |
+| `autoCategoryStatus` | 無 | `{ "ok": true, "hasKey": true, "triggers": 1, "uncategorized": 2 }` |
+| `setGeminiKey` | `geminiKey` | `{ "ok": true }`，不會回傳金鑰 |
+| `ensureAutoTrigger` | 無 | `{ "ok": true, "created": false, "count": 1 }` |
+
+另外，`add` 可以多帶 `"guess": true`：如果沒有指定分類，後端抓到標題後會依字詞猜一個分類，猜不準就留空。
+
+一次最多送 25 則，每次執行最多 4 批。只送標題、摘要、平台和分類名稱，不送筆記。遇到額度用完（429）或錯誤就安靜停下，下次再跑。
