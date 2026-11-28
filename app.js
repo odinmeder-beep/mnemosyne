@@ -345,6 +345,9 @@ var manageNewTagInput = document.getElementById('manage-new-tag-name');
 var manageNewTagAddBtn = document.getElementById('manage-new-tag-add');
 var manageDupList = document.getElementById('manage-dup-list');
 var manageDupsBox = document.getElementById('manage-dups-box');
+var manageAiRun = document.getElementById('manage-ai-run');
+var manageAiCount = document.getElementById('manage-ai-count');
+var manageAiStatus = document.getElementById('manage-ai-status');
 var catDialogTitle = document.getElementById('cat-dialog-title');
 var catCreateBtn = document.getElementById('cat-create');
 var tagDialog = document.getElementById('tag-dialog');
@@ -635,6 +638,8 @@ function errorMessage(err) {
     network: '連不上後端。請檢查網址與網路。',
     bad_response: '後端的回覆無法讀取。請確認網址是以 /exec 結尾的部署網址。',
     method_not_allowed: '請改用以 /exec 結尾的部署網址。',
+    unknown_action: '後端還沒更新，這個功能暫時不能用。',
+    no_gemini_key: '後端還沒設定 AI 金鑰，這個功能暫時不能用。',
   };
   if (messages[code]) return messages[code];
   if (code && /^[a-z0-9_]+$/.test(code)) return '發生問題（' + code + '）。請再試一次。';
@@ -772,7 +777,7 @@ function saveSharedNow() {
     showShareNotice('這個連結已經收藏過了', null, true);
     return;
   }
-  var saved = queueLocalAdd({ url: shared.url, note: '', category: '', tags: [], platform: detectPlatformFromUrl(shared.url) });
+  var saved = queueLocalAdd({ url: shared.url, note: '', category: '', tags: [], platform: detectPlatformFromUrl(shared.url), guess: true });
   showList();
   // Wait for the '#/' route change to finish so it does not clear this notice.
   setTimeout(function () {
@@ -909,6 +914,7 @@ function renderCategoryPicker() {
       picked.style.background = pickedColor;
       picked.style.color = chipTextColor(pickedColor);
       picked.addEventListener('click', function () {
+        categoryTouched = true;
         writeCategoryField(chosen.filter(function (entry) { return entry !== name; }));
         renderCategoryPicker();
       });
@@ -925,6 +931,7 @@ function renderCategoryPicker() {
     var chip = makeChip(row.name, null, on, row.name, row.color || '#90a4ae');
     if (row.depth) chip.className += ' chip-child';
     chip.addEventListener('click', function () {
+      categoryTouched = true;
       var next = categoryNames({ category: itemCategory.value });
       var index = next.indexOf(row.name);
       if (index === -1) next.push(row.name);
@@ -1879,6 +1886,7 @@ function clearItemForm() {
   previewStatus.textContent = '';
   clearFormMessage();
   useFormMeta = false;
+  categoryTouched = false;
   editingId = null;
 }
 
@@ -1899,6 +1907,14 @@ function fillItemForm(item) {
 }
 
 var extraTags = [];
+
+// 新增表單：使用者自己動過分類，就不再自動幫他猜。
+var categoryTouched = false;
+
+function guessFormCategory(title, summary) {
+  var names = categories.map(function (cat) { return cat.name; });
+  return Mnemosyne.guessCategory(items, String(title || '') + ' ' + String(summary || ''), names);
+}
 
 function knownTags() {
   var seen = {};
@@ -2053,6 +2069,7 @@ function tagUsageCount(tagName) {
 function showManage() {
   setView('manage');
   clearBanner();
+  if (manageAiStatus) { manageAiStatus.hidden = true; manageAiStatus.textContent = ''; }
   if (!itemsLoaded) {
     Promise.all([
       refreshItems(),
@@ -2071,6 +2088,50 @@ function renderManageView() {
   renderManageCategoryList();
   renderManageTagList();
   renderManageDupList();
+  renderManageAiCount();
+}
+
+function uncategorizedCount() {
+  var n = 0;
+  for (var i = 0; i < items.length; i++) {
+    if (!categoryNames(items[i]).length) n += 1;
+  }
+  return n;
+}
+
+function renderManageAiCount() {
+  if (!manageAiCount) return;
+  var n = uncategorizedCount();
+  manageAiCount.textContent = n ? '目前有 ' + n + ' 則還沒分類。' : '目前每一則都有分類。';
+}
+
+function aiResultMessage(data) {
+  var classified = Number(data.classified) || 0;
+  var unsure = Number(data.unsure) || 0;
+  var parts = [];
+  if (classified) parts.push('分好了 ' + classified + ' 則。');
+  else if (!unsure && !data.stopped) parts.push('目前沒有需要分類的收藏。');
+  if (unsure) parts.push((classified ? '另有 ' : '有 ') + unsure + ' 則看不出來，先留空。');
+  if (data.stopped === 'rate_limit') parts.push('AI 今天的免費額度用完了，晚點再試。');
+  else if (data.stopped) parts.push('AI 暫時沒有回應，晚點再試。');
+  return parts.join('');
+}
+
+function onAiCategorize() {
+  if (!manageAiRun || manageAiRun.disabled) return;
+  manageAiRun.disabled = true;
+  manageAiStatus.hidden = false;
+  manageAiStatus.textContent = 'AI 分類中，可能要十幾秒…';
+  callApi('autoCategorize').then(function (data) {
+    manageAiStatus.textContent = aiResultMessage(data);
+    return refreshItems().catch(function () {});
+  }).then(function () {
+    renderManageView();
+  }).catch(function (err) {
+    manageAiStatus.textContent = categoryTagErrorMessage(err);
+  }).then(function () {
+    manageAiRun.disabled = false;
+  });
 }
 
 function renderManageDupList() {
@@ -2412,8 +2473,17 @@ function onPreview() {
     itemSummary.value = preview.summary || '';
     useFormMeta = true;
     var platform = PLATFORM_LABEL[preview.platform] || PLATFORM_LABEL.web;
+    var guessed = '';
+    if (!editingId && !categoryTouched && !itemCategory.value.trim()) {
+      guessed = guessFormCategory(preview.title, preview.summary);
+      if (guessed) {
+        writeCategoryField([guessed]);
+        renderCategoryPicker();
+      }
+    }
     if (preview.fetched && (preview.title || preview.summary)) {
-      previewStatus.textContent = '已填入標題與摘要，可以修改。平台：' + platform + '。';
+      previewStatus.textContent = '已填入標題與摘要，可以修改。平台：' + platform + '。' +
+        (guessed ? '已先幫你選了「' + guessed + '」，不對可以改。' : '');
     } else {
       previewStatus.textContent = '讀不到標題與摘要，可以自己填。平台：' + platform + '。';
     }
@@ -2503,7 +2573,7 @@ function onSaveItem(event) {
     done();
     return;
   }
-  var added = queueLocalAdd({
+  var addPayload = {
     url: fields.url,
     title: fields.title,
     summary: fields.summary,
@@ -2511,7 +2581,14 @@ function onSaveItem(event) {
     category: fields.category,
     tags: fields.tags,
     platform: fields.url ? detectPlatformFromUrl(fields.url) : 'web',
-  });
+  };
+  // 沒選分類、也沒自己動過分類：先用字詞猜；猜不出來就請後端抓到標題後再猜。
+  if (!addPayload.category && !categoryTouched) {
+    var formGuess = guessFormCategory(fields.title, fields.summary);
+    if (formGuess) addPayload.category = formGuess;
+    else addPayload.guess = true;
+  }
+  var added = queueLocalAdd(addPayload);
   done();
   location.hash = '#/';
   setTimeout(function () { revealNewItem(added.id); }, 50);
@@ -2901,6 +2978,7 @@ showMoreBtn.addEventListener('click', function () {
   renderResults();
 });
 previewBtn.addEventListener('click', onPreview);
+if (manageAiRun) manageAiRun.addEventListener('click', onAiCategorize);
 if (pasteBtn) {
   pasteBtn.addEventListener('click', function () {
     if (!navigator.clipboard || !navigator.clipboard.readText) {

@@ -604,3 +604,132 @@ test('the key is read from script properties and is not hard-coded', () => {
   assert.equal(combined.includes("getProperty('MNEMOSYNE_KEY')"), true);
   assert.equal(/MNEMOSYNE_KEY['"]?\s*[:=]\s*['"][^'"]+['"]/.test(combined), false);
 });
+
+// ---- 自動分類 ----
+
+const CATS = ['AI的👩‍💻', '好笑的😄', '好吃的😋', '景點的🌸'];
+
+function trainingItems() {
+  const items = [];
+  for (let i = 0; i < 6; i++) {
+    items.push(sampleItem({ id: 'f' + i, title: '台中火鍋美食推薦 ' + i, summary: '好吃的火鍋店 湯頭濃郁', category: ['好吃的😋'] }));
+    items.push(sampleItem({ id: 'a' + i, title: 'Claude 寫程式技巧 ' + i, summary: '用 Claude 做網站 提示詞', category: ['AI的👩‍💻'] }));
+    items.push(sampleItem({ id: 'l' + i, title: '笑死的貓咪 ' + i, summary: '貓咪搞笑影片', category: ['好笑的😄'] }));
+  }
+  return items;
+}
+
+test('guessCategory picks the matching category and leaves unclear text blank', () => {
+  const items = trainingItems();
+  assert.equal(logic.guessCategory(items, '新開的火鍋店 湯頭很好吃', CATS), '好吃的😋');
+  assert.equal(logic.guessCategory(items, 'Claude 做網站的提示詞', CATS), 'AI的👩‍💻');
+  assert.equal(logic.guessCategory(items, '今天天氣不錯', CATS), '');
+  assert.equal(logic.guessCategory(items, '', CATS), '');
+  assert.equal(logic.guessCategory([], '火鍋', CATS), '');
+  // only existing categories can be chosen
+  assert.equal(logic.guessCategory(items, '新開的火鍋店 湯頭很好吃', ['AI的👩‍💻']), '');
+  // items without a category do not train anything
+  const bare = trainingItems().map((it) => Object.assign({}, it, { category: [] }));
+  assert.equal(logic.guessCategory(bare, '新開的火鍋店 湯頭很好吃', CATS), '');
+});
+
+test('guessCategory stays blank when two categories are equally likely', () => {
+  const items = [];
+  for (let i = 0; i < 5; i++) {
+    items.push(sampleItem({ id: 'x' + i, title: '台中旅遊', summary: '週末出遊', category: ['景點的🌸'] }));
+    items.push(sampleItem({ id: 'y' + i, title: '台中旅遊', summary: '週末出遊', category: ['好吃的😋'] }));
+  }
+  assert.equal(logic.guessCategory(items, '台中旅遊 週末出遊', CATS), '');
+});
+
+test('pickUncategorized skips categorized, empty and already-tried items and respects the limit', () => {
+  const a = sampleItem({ id: 'a', category: [] });
+  const b = sampleItem({ id: 'b', category: ['好笑的😄'] });
+  const c = sampleItem({ id: 'c', title: '', summary: '', category: [] });
+  const d = sampleItem({ id: 'd', category: [] });
+  const e = sampleItem({ id: 'e', category: [] });
+  const picked = logic.pickUncategorized([a, b, c, d, e], [logic.skipKey(d)], 5);
+  assert.deepEqual(picked.map((i) => i.id), ['a', 'e']);
+  assert.equal(logic.pickUncategorized([a, d, e], [], 2).length, 2);
+  // edited item (new updatedAt) is tried again
+  const edited = Object.assign({}, d, { updatedAt: LATER });
+  assert.deepEqual(logic.pickUncategorized([edited], [logic.skipKey(d)], 5).map((i) => i.id), ['d']);
+});
+
+test('buildClassifyPrompt sends title, summary, platform and category names but not notes', () => {
+  const item = sampleItem({ id: 'zzz-secret-id', note: '我的私人筆記', platform: 'threads', title: '標題甲', summary: '摘要乙' });
+  const prompt = logic.buildClassifyPrompt([item], CATS);
+  assert.equal(prompt.includes('標題甲'), true);
+  assert.equal(prompt.includes('摘要乙'), true);
+  assert.equal(prompt.includes('threads'), true);
+  assert.equal(prompt.includes('- 好笑的😄'), true);
+  assert.equal(prompt.includes('我的私人筆記'), false);
+  assert.equal(prompt.includes('zzz-secret-id'), false);
+  const body = logic.buildGeminiBody(prompt);
+  assert.equal(body.generationConfig.responseMimeType, 'application/json');
+});
+
+function geminiReply(rows) {
+  return { candidates: [{ content: { parts: [{ text: JSON.stringify(rows) }] } }] };
+}
+
+test('parseClassifyResponse only accepts existing categories with enough confidence', () => {
+  const batch = [sampleItem({ id: '1' }), sampleItem({ id: '2' }), sampleItem({ id: '3' }), sampleItem({ id: '4' }), sampleItem({ id: '5' })];
+  const res = logic.parseClassifyResponse(
+    geminiReply([
+      { n: 1, category: '好笑的😄', confidence: 0.9 },
+      { n: 2, category: '不存在的分類', confidence: 0.95 },
+      { n: 3, category: '好吃的😋', confidence: 0.4 },
+      { n: 4, category: '', confidence: 0 },
+      { n: 99, category: '好笑的😄', confidence: 0.9 },
+      { n: 1, category: '景點的🌸', confidence: 0.9 },
+    ]),
+    batch,
+    CATS
+  );
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.picks.map((p) => [p.item.id, p.category]), [['1', '好笑的😄']]);
+  assert.deepEqual(res.unsure.map((i) => i.id), ['2', '3', '4', '5']);
+});
+
+test('parseClassifyResponse maps emoji spelling differences back to the real category name', () => {
+  const batch = [sampleItem({ id: '1' })];
+  const res = logic.parseClassifyResponse(geminiReply([{ n: 1, category: 'AI的👩💻', confidence: 0.9 }]), batch, CATS);
+  assert.deepEqual(res.picks.map((p) => p.category), ['AI的👩‍💻']);
+});
+
+test('parseClassifyResponse reports broken replies as not ok', () => {
+  const batch = [sampleItem({ id: '1' })];
+  assert.equal(logic.parseClassifyResponse({}, batch, CATS).ok, false);
+  assert.equal(logic.parseClassifyResponse({ candidates: [{ content: { parts: [{ text: 'not json' }] } }] }, batch, CATS).ok, false);
+  assert.equal(logic.parseClassifyResponse({ candidates: [{ content: { parts: [{ text: '{"a":1}' }] } }] }, batch, CATS).ok, false);
+});
+
+test('applyAutoCategory only fills an empty category and changes nothing else', () => {
+  const item = sampleItem({ category: [], note: '筆記', tags: ['x'] });
+  const res = logic.applyAutoCategory(item, '好笑的😄', LATER);
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.item.category, ['好笑的😄']);
+  assert.equal(res.item.note, '筆記');
+  assert.deepEqual(res.item.tags, ['x']);
+  assert.equal(res.item.title, item.title);
+  assert.equal(res.item.url, item.url);
+  const chosen = sampleItem({ category: ['景點的🌸'] });
+  assert.equal(logic.applyAutoCategory(chosen, '好笑的😄', LATER).ok, false);
+});
+
+test('mergeSkipKeys dedupes and keeps the newest entries', () => {
+  assert.deepEqual(logic.mergeSkipKeys(['a', 'b'], ['b', 'c']), ['a', 'b', 'c']);
+  const many = [];
+  for (let i = 0; i < 400; i++) many.push('k' + i);
+  const merged = logic.mergeSkipKeys([], many);
+  assert.equal(merged.length, 300);
+  assert.equal(merged[299], 'k399');
+});
+
+test('the Gemini key is read from script properties and is not hard-coded', () => {
+  const files = ['Code.gs', 'logic.js', 'appsscript.json'];
+  const combined = files.map((name) => fs.readFileSync(path.join(__dirname, name), 'utf8')).join('\n');
+  assert.equal(combined.includes("AIza"), false);
+  assert.equal(combined.includes("PropertiesService.getScriptProperties().getProperty(GEMINI_KEY_PROP_)"), true);
+});

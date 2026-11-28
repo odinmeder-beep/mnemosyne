@@ -61,7 +61,7 @@ function setup() {
   return 'ok';
 }
 
-var READ_ACTIONS_ = { list: true, listCategories: true, preview: true };
+var READ_ACTIONS_ = { list: true, listCategories: true, preview: true, autoCategoryStatus: true };
 var LIST_CACHE_KEY_ = 'list_v1';
 var LIST_CACHE_SECONDS_ = 300;
 var LIST_CACHE_CHUNK_ = 30000;
@@ -94,6 +94,10 @@ function dispatchAction_(action, body) {
   if (action === 'deleteCategory') return handleDeleteCategory_(body);
   if (action === 'renameTag') return handleRenameTag_(body);
   if (action === 'deleteTag') return handleDeleteTag_(body);
+  if (action === 'autoCategorize') return handleAutoCategorize_(body);
+  if (action === 'autoCategoryStatus') return handleAutoCategoryStatus_();
+  if (action === 'setGeminiKey') return handleSetGeminiKey_(body);
+  if (action === 'ensureAutoTrigger') return handleEnsureAutoTrigger_();
   return { ok: false, error: 'unknown_action' };
 }
 
@@ -161,12 +165,18 @@ function handleAdd_(body) {
   var parsed = Mnemosyne.parseAddFields(body);
   if (!parsed.ok) return parsed;
 
-  var existing = withLock_(function () {
-    return Mnemosyne.findDuplicate(readAllItems_(), parsed.fields.url);
+  var snapshot = withLock_(function () {
+    var all = readAllItems_();
+    return { items: all, existing: Mnemosyne.findDuplicate(all, parsed.fields.url) };
   });
-  if (existing) return { ok: true, duplicate: true, item: existing };
+  if (snapshot.existing) return { ok: true, duplicate: true, item: snapshot.existing };
 
   var preview = fetchPreview_(parsed.fields.url);
+  // 前端請後端幫忙猜分類（guess: true），而且使用者沒有自己選分類時，才猜。猜不準就留空。
+  if (body && body.guess === true && !parsed.fields.category.length) {
+    var guessed = guessCategoryForNew_(snapshot.items, preview, body);
+    if (guessed) parsed.fields.category = [guessed];
+  }
   var now = new Date().toISOString();
   return withLock_(function () {
     var loaded = loadRows_();
@@ -590,4 +600,192 @@ function clientError_(err) {
 
 function json_(payload) {
   return ContentService.createTextOutput(JSON.stringify(payload)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// ---- 自動分類 ----
+
+var GEMINI_KEY_PROP_ = 'GEMINI_API_KEY';
+var AUTO_SKIP_PROP_ = 'AUTO_CAT_SKIP';
+var AUTO_TRIGGER_HANDLER_ = 'autoCategorizeDaily';
+
+function guessCategoryForNew_(items, preview, body) {
+  try {
+    var names = readCategories_().categories.map(function (c) { return c.name; });
+    var text = [
+      preview && preview.title,
+      preview && preview.summary,
+      typeof body.title === 'string' ? body.title : '',
+      typeof body.summary === 'string' ? body.summary : '',
+    ].join(' ');
+    return Mnemosyne.guessCategory(items, text, names);
+  } catch (err) {
+    return '';
+  }
+}
+
+function readSkipKeys_() {
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(AUTO_SKIP_PROP_);
+    var list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch (err) {
+    return [];
+  }
+}
+
+function writeSkipKeys_(keys) {
+  try {
+    PropertiesService.getScriptProperties().setProperty(AUTO_SKIP_PROP_, JSON.stringify(keys));
+  } catch (err) {}
+}
+
+// 回傳 { status: 'ok', data } | { status: 'rate_limit' } | { status: 'error' }。
+// 404 代表這個模型下架了，換下一個模型。金鑰放在標頭，不放在網址，也不會寫進記錄。
+function callGemini_(apiKey, prompt) {
+  var models = Mnemosyne.GEMINI_MODELS;
+  for (var m = 0; m < models.length; m++) {
+    var code = 0;
+    var text = '';
+    try {
+      var response = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + models[m] + ':generateContent', {
+        method: 'post',
+        contentType: 'application/json',
+        headers: { 'x-goog-api-key': apiKey },
+        payload: JSON.stringify(Mnemosyne.buildGeminiBody(prompt)),
+        muteHttpExceptions: true,
+      });
+      code = response.getResponseCode();
+      text = response.getContentText();
+    } catch (err) {
+      console.error('gemini fetch failed');
+      return { status: 'error' };
+    }
+    if (code === 404) continue;
+    if (code === 429) return { status: 'rate_limit' };
+    if (code !== 200) {
+      console.error('gemini http ' + code);
+      return { status: 'error' };
+    }
+    try {
+      return { status: 'ok', data: JSON.parse(text) };
+    } catch (err2) {
+      return { status: 'error' };
+    }
+  }
+  return { status: 'error' };
+}
+
+function uncategorizedCount_(entries) {
+  var n = 0;
+  for (var i = 0; i < entries.length; i++) {
+    var item = entries[i].item;
+    if (Mnemosyne.parseCategoryList(item.category).length) continue;
+    if (!String(item.title || '').trim() && !String(item.summary || '').trim()) continue;
+    n += 1;
+  }
+  return n;
+}
+
+// 共用的主程式：手動按鈕和每天的觸發器都走這裡。
+// options.ignoreSkip：手動按時，也重試之前不確定的。
+function runAutoCategorize_(options) {
+  var opts = options || {};
+  var apiKey = PropertiesService.getScriptProperties().getProperty(GEMINI_KEY_PROP_);
+  if (!apiKey) return { ok: false, error: 'no_gemini_key' };
+  var categoryNames = readCategories_().categories.map(function (c) { return c.name; });
+  var result = { ok: true, classified: 0, unsure: 0, remaining: 0, stopped: '' };
+  if (!categoryNames.length) return result;
+
+  var skipKeys = opts.ignoreSkip ? [] : readSkipKeys_();
+  var triedThisRun = [];
+  var newSkips = [];
+  for (var round = 0; round < Mnemosyne.AUTO_MAX_BATCHES; round++) {
+    var loaded = withLock_(function () { return loadRows_(); });
+    var batch = Mnemosyne.pickUncategorized(itemsFromEntries_(loaded.entries), skipKeys.concat(triedThisRun), Mnemosyne.AUTO_BATCH_SIZE);
+    if (!batch.length) break;
+    for (var t = 0; t < batch.length; t++) triedThisRun.push(Mnemosyne.skipKey(batch[t]));
+
+    var reply = callGemini_(apiKey, Mnemosyne.buildClassifyPrompt(batch, categoryNames));
+    if (reply.status !== 'ok') {
+      result.stopped = reply.status;
+      break;
+    }
+    var parsed = Mnemosyne.parseClassifyResponse(reply.data, batch, categoryNames);
+    if (!parsed.ok) {
+      result.stopped = 'error';
+      break;
+    }
+    var now = new Date().toISOString();
+    result.classified += withLock_(function () {
+      var fresh = loadRows_();
+      var wrote = 0;
+      for (var p = 0; p < parsed.picks.length; p++) {
+        var entry = findEntry_(fresh.entries, parsed.picks[p].item.id);
+        if (!entry) continue;
+        var applied = Mnemosyne.applyAutoCategory(entry.item, parsed.picks[p].category, now);
+        if (!applied.ok) continue;
+        writeRow_(fresh.sheet, entry.rowNumber, applied.item);
+        wrote += 1;
+      }
+      return wrote;
+    });
+    clearListCache_();
+    result.unsure += parsed.unsure.length;
+    for (var u = 0; u < parsed.unsure.length; u++) newSkips.push(Mnemosyne.skipKey(parsed.unsure[u]));
+  }
+  if (newSkips.length) writeSkipKeys_(Mnemosyne.mergeSkipKeys(readSkipKeys_(), newSkips));
+  var after = withLock_(function () { return loadRows_(); });
+  result.remaining = uncategorizedCount_(after.entries);
+  return result;
+}
+
+function handleAutoCategorize_() {
+  return runAutoCategorize_({ ignoreSkip: true });
+}
+
+// 時間觸發器每天呼叫這個函式。出錯就安靜結束，明天再跑。
+function autoCategorizeDaily() {
+  try {
+    var result = runAutoCategorize_({ ignoreSkip: false });
+    console.log('auto categorize: classified=' + result.classified + ' unsure=' + result.unsure + ' stopped=' + (result.stopped || (result.ok ? 'no' : result.error)));
+  } catch (err) {
+    console.error('auto categorize failed: ' + (err && err.code ? err.code : 'error'));
+  }
+  clearListCache_();
+}
+
+function handleSetGeminiKey_(body) {
+  var key = body && typeof body.geminiKey === 'string' ? body.geminiKey.trim() : '';
+  if (key.length < 20 || key.length > 200 || /\s/.test(key)) return { ok: false, error: 'bad_request' };
+  PropertiesService.getScriptProperties().setProperty(GEMINI_KEY_PROP_, key);
+  return { ok: true };
+}
+
+// 在編輯器裡直接執行這個函式，也能建立每天的觸發器。已經有了就不會重複建立。
+function installDailyTrigger() {
+  var existing = ScriptApp.getProjectTriggers().filter(function (t) {
+    return t.getHandlerFunction() === AUTO_TRIGGER_HANDLER_;
+  });
+  if (existing.length) return { created: false, count: existing.length };
+  ScriptApp.newTrigger(AUTO_TRIGGER_HANDLER_).timeBased().everyDays(1).atHour(3).create();
+  return { created: true, count: 1 };
+}
+
+function handleEnsureAutoTrigger_() {
+  var res = installDailyTrigger();
+  return { ok: true, created: res.created, count: res.count };
+}
+
+function handleAutoCategoryStatus_() {
+  var hasKey = !!PropertiesService.getScriptProperties().getProperty(GEMINI_KEY_PROP_);
+  var triggers = 0;
+  try {
+    triggers = ScriptApp.getProjectTriggers().filter(function (t) {
+      return t.getHandlerFunction() === AUTO_TRIGGER_HANDLER_;
+    }).length;
+  } catch (err) {
+    triggers = -1;
+  }
+  var entries = withLock_(function () { return loadRows_().entries; });
+  return { ok: true, hasKey: hasKey, triggers: triggers, uncategorized: uncategorizedCount_(entries), models: Mnemosyne.GEMINI_MODELS };
 }

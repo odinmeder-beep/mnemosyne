@@ -1115,6 +1115,230 @@ var Mnemosyne = (function () {
     return { ok: true, changed: changed, items: list };
   }
 
+  // ---- 自動分類 ----
+
+  // A：用標題、摘要的字詞，跟各分類既有收藏常見的字詞比對，猜一個分類。
+  // 不確定就回傳空字串。免費、不連網，跑一次只要幾毫秒。
+  var GUESS_MIN_DF = 2;
+  var GUESS_MIN_SCORE = 5;
+  var GUESS_MARGIN = 2;
+
+  function guessTokens(text) {
+    var t = String(text == null ? '' : text).toLowerCase();
+    t = t.replace(/https?:\/\/\S+/g, ' ');
+    t = t.replace(/threads 上的[^（(]*[（(]@[^）)]*[）)]/g, ' ');
+    t = t.replace(/[\w.]+\s*\(@[^)]*\)\s*on threads/g, ' ');
+    t = t.replace(/在 instagram[:：]?/g, ' ').replace(/threads|instagram|facebook/g, ' ');
+    var seen = {};
+    var out = [];
+    var re = /[\u3400-\u9fff]+|[a-z0-9][a-z0-9_.+#-]*/g;
+    var m;
+    while ((m = re.exec(t))) {
+      var piece = m[0];
+      if (/^[a-z0-9]/.test(piece)) {
+        if (piece.length >= 2 && !seen[piece]) {
+          seen[piece] = true;
+          out.push(piece);
+        }
+      } else {
+        for (var i = 0; i + 1 < piece.length; i++) {
+          var gram = piece.slice(i, i + 2);
+          if (!seen[gram]) {
+            seen[gram] = true;
+            out.push(gram);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  function guessCategory(items, text, categoryNames) {
+    var allowed = {};
+    var names = categoryNames || [];
+    for (var a = 0; a < names.length; a++) allowed[String(names[a]).trim()] = true;
+    var df = {};
+    var perCat = {};
+    var list = items || [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i] || {};
+      var cats = parseCategoryList(item.category);
+      if (!cats.length) continue;
+      var tokens = guessTokens((item.title || '') + ' ' + (item.summary || ''));
+      for (var t = 0; t < tokens.length; t++) df[tokens[t]] = (df[tokens[t]] || 0) + 1;
+      for (var c = 0; c < cats.length; c++) {
+        if (!allowed[cats[c]]) continue;
+        if (!perCat[cats[c]]) perCat[cats[c]] = {};
+        for (var u = 0; u < tokens.length; u++) {
+          perCat[cats[c]][tokens[u]] = (perCat[cats[c]][tokens[u]] || 0) + 1;
+        }
+      }
+    }
+    var words = guessTokens(text);
+    var score = {};
+    var catNames = Object.keys(perCat);
+    for (var w = 0; w < words.length; w++) {
+      var d = df[words[w]];
+      if (!d || d < GUESS_MIN_DF) continue;
+      for (var n = 0; n < catNames.length; n++) {
+        var k = perCat[catNames[n]][words[w]];
+        if (!k) continue;
+        var share = k / d;
+        score[catNames[n]] = (score[catNames[n]] || 0) + share * share * Math.log(1 + d);
+      }
+    }
+    var ranked = Object.keys(score).sort(function (x, y) { return score[y] - score[x]; });
+    if (!ranked.length) return '';
+    var top = ranked[0];
+    var second = ranked[1] ? score[ranked[1]] : 0;
+    if (score[top] < GUESS_MIN_SCORE || score[top] < second * GUESS_MARGIN) return '';
+    return top;
+  }
+
+  // B：每天（或手動）請 Gemini 把「沒有分類」的收藏，從現有分類裡挑一個。
+  var GEMINI_MODELS = Object.freeze(['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite']);
+  var AUTO_BATCH_SIZE = 25;
+  var AUTO_MAX_BATCHES = 4;
+  var AUTO_MIN_CONFIDENCE = 0.7;
+  var AUTO_SKIP_LIMIT = 300;
+
+  function skipKey(item) {
+    return String(item.id) + '@' + String(item.updatedAt || '');
+  }
+
+  // 只挑沒有分類、而且有標題或摘要可以參考的收藏。skipKeys 是之前問過但不確定的。
+  function pickUncategorized(items, skipKeys, limit) {
+    var skip = {};
+    var skipList = skipKeys || [];
+    for (var s = 0; s < skipList.length; s++) skip[skipList[s]] = true;
+    var picked = [];
+    var list = items || [];
+    for (var i = 0; i < list.length && picked.length < limit; i++) {
+      var item = list[i];
+      if (!item || !item.id) continue;
+      if (parseCategoryList(item.category).length) continue;
+      if (!String(item.title || '').trim() && !String(item.summary || '').trim()) continue;
+      if (skip[skipKey(item)]) continue;
+      picked.push(item);
+    }
+    return picked;
+  }
+
+  function buildClassifyPrompt(batch, categoryNames) {
+    var rows = [];
+    for (var i = 0; i < batch.length; i++) {
+      rows.push({
+        n: i + 1,
+        platform: String(batch[i].platform || ''),
+        title: String(batch[i].title || '').slice(0, 120),
+        summary: String(batch[i].summary || '').slice(0, 300),
+      });
+    }
+    return (
+      '你是收藏整理助手。下面是一批網路收藏，請替每一則從「分類清單」中挑出最適合的一個分類。\n' +
+      '規則：\n' +
+      '1. 只能使用分類清單裡的名稱，名稱要跟清單完全一樣。\n' +
+      '2. 沒把握、看不出內容、或沒有適合的分類，category 填空字串 ""。不要自創分類。\n' +
+      '3. 另外給 confidence（0 到 1 的數字）：內容明確屬於該分類才給 0.8 以上；只是勉強猜的給 0.5 以下；' +
+      '只有短短幾個字、看不出在講什麼的，category 填空字串、confidence 給 0。\n' +
+      '4. 每一則都要回覆，n 要對應收藏的編號。\n\n' +
+      '分類清單：\n' + categoryNames.map(function (name) { return '- ' + name; }).join('\n') +
+      '\n\n收藏：\n' + JSON.stringify(rows)
+    );
+  }
+
+  function buildGeminiBody(prompt) {
+    return {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              n: { type: 'INTEGER' },
+              category: { type: 'STRING' },
+              confidence: { type: 'NUMBER' },
+            },
+            required: ['n', 'category', 'confidence'],
+          },
+        },
+      },
+    };
+  }
+
+  function categoryMatchKey(name) {
+    return String(name == null ? '' : name).replace(/[\s\u200d\ufe0f]/g, '');
+  }
+
+  function geminiText(response) {
+    var cands = response && response.candidates;
+    if (!cands || !cands.length || !cands[0] || !cands[0].content) return '';
+    var parts = cands[0].content.parts || [];
+    var text = '';
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i] && typeof parts[i].text === 'string') text += parts[i].text;
+    }
+    return text;
+  }
+
+  // 把 Gemini 的回覆變成「哪一則放哪個分類」。分類名不在清單內的、信心不夠的都當作不確定。
+  function parseClassifyResponse(response, batch, categoryNames) {
+    var text = geminiText(response);
+    var data;
+    try {
+      data = JSON.parse(text);
+    } catch (err) {
+      return { ok: false, picks: [], unsure: [] };
+    }
+    if (data && !Array.isArray(data) && Array.isArray(data.results)) data = data.results;
+    if (!Array.isArray(data)) return { ok: false, picks: [], unsure: [] };
+    var canonical = {};
+    for (var c = 0; c < categoryNames.length; c++) canonical[categoryMatchKey(categoryNames[c])] = categoryNames[c];
+    var answered = {};
+    var picks = [];
+    for (var i = 0; i < data.length; i++) {
+      var row = data[i];
+      if (!row || typeof row !== 'object') continue;
+      var n = Number(row.n);
+      if (!isFinite(n) || n < 1 || n > batch.length || Math.floor(n) !== n) continue;
+      if (answered[n]) continue;
+      answered[n] = true;
+      var name = typeof row.category === 'string' ? canonical[categoryMatchKey(row.category)] : '';
+      var confidence = Number(row.confidence);
+      if (!name || !isFinite(confidence) || confidence < AUTO_MIN_CONFIDENCE) continue;
+      picks.push({ item: batch[n - 1], category: name });
+    }
+    var picked = {};
+    for (var p = 0; p < picks.length; p++) picked[picks[p].item.id] = true;
+    var unsure = [];
+    for (var b = 0; b < batch.length; b++) {
+      if (!picked[batch[b].id]) unsure.push(batch[b]);
+    }
+    return { ok: true, picks: picks, unsure: unsure };
+  }
+
+  // 只在這則還沒有分類時才寫入，不蓋掉你自己選的分類。
+  function applyAutoCategory(item, category, nowIso) {
+    if (!item || parseCategoryList(item.category).length) return { ok: false, error: 'already_categorized' };
+    return applyUpdate(item, { category: [category] }, nowIso);
+  }
+
+  function mergeSkipKeys(existing, added) {
+    var seen = {};
+    var out = [];
+    var all = (existing || []).concat(added || []);
+    for (var i = 0; i < all.length; i++) {
+      if (typeof all[i] !== 'string' || seen[all[i]]) continue;
+      seen[all[i]] = true;
+      out.push(all[i]);
+    }
+    if (out.length > AUTO_SKIP_LIMIT) out = out.slice(out.length - AUTO_SKIP_LIMIT);
+    return out;
+  }
+
   return {
     ITEMS_HEADERS: ITEMS_HEADERS,
     USER_FIELDS: USER_FIELDS,
@@ -1152,6 +1376,18 @@ var Mnemosyne = (function () {
     deleteCategoryFromItems: deleteCategoryFromItems,
     renameTagInItems: renameTagInItems,
     deleteTagFromItems: deleteTagFromItems,
+    guessCategory: guessCategory,
+    GEMINI_MODELS: GEMINI_MODELS,
+    AUTO_BATCH_SIZE: AUTO_BATCH_SIZE,
+    AUTO_MAX_BATCHES: AUTO_MAX_BATCHES,
+    AUTO_MIN_CONFIDENCE: AUTO_MIN_CONFIDENCE,
+    skipKey: skipKey,
+    pickUncategorized: pickUncategorized,
+    buildClassifyPrompt: buildClassifyPrompt,
+    buildGeminiBody: buildGeminiBody,
+    parseClassifyResponse: parseClassifyResponse,
+    applyAutoCategory: applyAutoCategory,
+    mergeSkipKeys: mergeSkipKeys,
   };
 })();
 
