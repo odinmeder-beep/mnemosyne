@@ -2182,6 +2182,12 @@ function renderManageDupList() {
       meta.textContent = itemCategoryLabel(item) + ' · ' + formatItemDate(item.createdAt);
       body.appendChild(title);
       body.appendChild(meta);
+      if (item.url) {
+        var urlEl = document.createElement('div');
+        urlEl.className = 'dup-item-url';
+        urlEl.textContent = item.url;
+        body.appendChild(urlEl);
+      }
       if (item.note) {
         var note = document.createElement('div');
         note.className = 'dup-item-note';
