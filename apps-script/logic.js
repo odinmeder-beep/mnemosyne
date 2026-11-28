@@ -1320,10 +1320,18 @@ var Mnemosyne = (function () {
     return { ok: true, picks: picks, unsure: unsure };
   }
 
-  // 只在這則還沒有分類時才寫入，不蓋掉你自己選的分類。
+  var AUTO_CATEGORY_TAG = 'AI自動分類';
+
+  function withAutoCategoryTag(tags) {
+    var list = parseTags(tags);
+    if (list.indexOf(AUTO_CATEGORY_TAG) === -1) list.push(AUTO_CATEGORY_TAG);
+    return list;
+  }
+
+  // 只在這則還沒有分類時才寫入，不蓋掉你自己選的分類。同時加上「AI自動分類」標籤，已有的標籤會保留、不重複加。
   function applyAutoCategory(item, category, nowIso) {
     if (!item || parseCategoryList(item.category).length) return { ok: false, error: 'already_categorized' };
-    return applyUpdate(item, { category: [category] }, nowIso);
+    return applyUpdate(item, { category: [category], tags: withAutoCategoryTag(item.tags) }, nowIso);
   }
 
   function mergeSkipKeys(existing, added) {
@@ -1386,6 +1394,8 @@ var Mnemosyne = (function () {
     buildClassifyPrompt: buildClassifyPrompt,
     buildGeminiBody: buildGeminiBody,
     parseClassifyResponse: parseClassifyResponse,
+    AUTO_CATEGORY_TAG: AUTO_CATEGORY_TAG,
+    withAutoCategoryTag: withAutoCategoryTag,
     applyAutoCategory: applyAutoCategory,
     mergeSkipKeys: mergeSkipKeys,
   };

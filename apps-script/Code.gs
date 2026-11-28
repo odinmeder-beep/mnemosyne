@@ -175,7 +175,10 @@ function handleAdd_(body) {
   // 前端請後端幫忙猜分類（guess: true），而且使用者沒有自己選分類時，才猜。猜不準就留空。
   if (body && body.guess === true && !parsed.fields.category.length) {
     var guessed = guessCategoryForNew_(snapshot.items, preview, body);
-    if (guessed) parsed.fields.category = [guessed];
+    if (guessed) {
+      parsed.fields.category = [guessed];
+      parsed.fields.tags = Mnemosyne.withAutoCategoryTag(parsed.fields.tags);
+    }
   }
   var now = new Date().toISOString();
   return withLock_(function () {

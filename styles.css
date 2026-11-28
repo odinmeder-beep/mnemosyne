@@ -63,8 +63,6 @@ button, input, textarea { font: inherit; color: inherit; }
 
 button { cursor: pointer; }
 
-input[type="radio"],
-input[type="checkbox"] { accent-color: var(--accent); }
 
 .wrap {
   width: min(40rem, 100%);
@@ -160,6 +158,24 @@ input, textarea, select {
   border-radius: 12px;
   background: var(--surface);
   color: var(--ink);
+}
+
+/* 全域 input 樣式不要套到勾選格和單選鈕，否則會被拉成輸入框的大小和內距。 */
+input[type="radio"],
+input[type="checkbox"] {
+  display: inline-block;
+  width: 1.05rem;
+  height: 1.05rem;
+  min-width: 1.05rem;
+  min-height: 1.05rem;
+  margin: 0;
+  padding: 0;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  accent-color: var(--accent);
+  vertical-align: middle;
 }
 
 textarea { resize: vertical; }
@@ -377,7 +393,7 @@ button.chip.is-on, button.tag.is-on {
 .bulk-panel-body { overflow: auto; padding: 0.5rem 1rem 1rem; }
 .bulk-category-mode { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; border: 0; padding: 0.25rem 0 0.75rem; }
 .bulk-category-mode label, .bulk-category-option { display: flex; align-items: center; gap: 0.55rem; margin: 0; }
-.bulk-category-mode input, .bulk-category-option input { width: auto; min-height: 24px; margin: 0; accent-color: var(--accent); }
+.bulk-category-mode input, .bulk-category-option input { width: 1.05rem; height: 1.05rem; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); }
 .bulk-category-option { min-height: 42px; padding: 0.35rem 0.1rem; border-bottom: 1px solid var(--line); }
 .bulk-panel-error { margin: 0 1rem 0.75rem; color: var(--danger); }
 body.is-bulk-selecting { padding-bottom: 8rem; }
@@ -526,10 +542,13 @@ body.is-bulk-selecting { padding-bottom: 8rem; }
   max-height: 220px;
   overflow: auto;
   margin-top: 0.45rem;
+  padding: 0.3rem 0.5rem;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
 }
+
+.cat-list:empty { display: none; }
 
 .cat-row {
   width: 100%;
@@ -537,9 +556,11 @@ body.is-bulk-selecting { padding-bottom: 8rem; }
   align-items: center;
   justify-content: flex-start;
   gap: 0.55rem;
+  margin: 0;
+  padding: 0.2rem 0.15rem;
   min-height: 44px;
   border: 0;
-  border-radius: 0;
+  border-radius: 8px;
   background: transparent;
   color: var(--ink);
   text-align: left;
@@ -552,6 +573,7 @@ body.is-bulk-selecting { padding-bottom: 8rem; }
   height: 1.05rem;
   flex: 0 0 auto;
   margin: 0;
+  padding: 0;
 }
 
 .dot {

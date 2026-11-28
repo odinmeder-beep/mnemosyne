@@ -711,11 +711,22 @@ test('applyAutoCategory only fills an empty category and changes nothing else', 
   assert.equal(res.ok, true);
   assert.deepEqual(res.item.category, ['好笑的😄']);
   assert.equal(res.item.note, '筆記');
-  assert.deepEqual(res.item.tags, ['x']);
+  assert.deepEqual(res.item.tags, ['x', 'AI自動分類']);
   assert.equal(res.item.title, item.title);
   assert.equal(res.item.url, item.url);
   const chosen = sampleItem({ category: ['景點的🌸'] });
   assert.equal(logic.applyAutoCategory(chosen, '好笑的😄', LATER).ok, false);
+  // already has the tag: do not duplicate
+  const tagged = sampleItem({ category: [], tags: ['AI自動分類', 'y'] });
+  const again = logic.applyAutoCategory(tagged, '好笑的😄', LATER);
+  assert.deepEqual(again.item.tags, ['AI自動分類', 'y']);
+});
+
+test('withAutoCategoryTag appends the tag once and keeps existing tags', () => {
+  assert.deepEqual(logic.withAutoCategoryTag([]), ['AI自動分類']);
+  assert.deepEqual(logic.withAutoCategoryTag(['台中']), ['台中', 'AI自動分類']);
+  assert.deepEqual(logic.withAutoCategoryTag(['AI自動分類']), ['AI自動分類']);
+  assert.equal(logic.AUTO_CATEGORY_TAG, 'AI自動分類');
 });
 
 test('mergeSkipKeys dedupes and keeps the newest entries', () => {

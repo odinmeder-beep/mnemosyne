@@ -101,10 +101,15 @@ function categoryOf(rt, id) {
   return row[6];
 }
 
+function tagsOf(rt, id) {
+  const row = rt.sheets.items.values.find((r) => r[0] === id);
+  return row[7];
+}
+
 test('autoCategorize fills only uncategorized items with existing categories and leaves unsure ones blank', () => {
   const rt = makeRuntime({
     props: { GEMINI_API_KEY: 'fake-gemini-key-0123456789' },
-    items: [item('u1'), item('u2'), item('u3'), item('done', { category: ['好吃的😋'] })],
+    items: [item('u1', { tags: ['台中'] }), item('u2'), item('u3'), item('done', { category: ['好吃的😋'], tags: ['舊標'] })],
     fetch: () => reply(200, [
       { n: 1, category: '好笑的😄', confidence: 0.9 },
       { n: 2, category: '自創分類', confidence: 0.99 },
@@ -117,9 +122,13 @@ test('autoCategorize fills only uncategorized items with existing categories and
   assert.equal(res.unsure, 2);
   assert.equal(res.stopped, '');
   assert.equal(categoryOf(rt, 'u1'), '好笑的😄');
+  assert.equal(tagsOf(rt, 'u1'), '台中, AI自動分類');
   assert.equal(categoryOf(rt, 'u2'), '');
+  assert.equal(tagsOf(rt, 'u2'), '');
   assert.equal(categoryOf(rt, 'u3'), '');
+  assert.equal(tagsOf(rt, 'u3'), '');
   assert.equal(categoryOf(rt, 'done'), '好吃的😋');
+  assert.equal(tagsOf(rt, 'done'), '舊標');
   // categories sheet is never written
   assert.equal(rt.writes.some((w) => w.sheet === 'categories'), false);
   // only title/summary/platform/category names are sent: no notes, no ids, key in header only
@@ -152,7 +161,9 @@ test('autoCategorize does not overwrite a category the user picked while Gemini 
   const res = rt.ctx.runAutoCategorize_({ ignoreSkip: true });
   assert.equal(res.classified, 1);
   assert.equal(categoryOf(rt, 'u1'), '景點的🌸');
+  assert.equal(tagsOf(rt, 'u1'), '');
   assert.equal(categoryOf(rt, 'u2'), '好吃的😋');
+  assert.equal(tagsOf(rt, 'u2'), 'AI自動分類');
 });
 
 test('a 429 stops quietly without writing anything', () => {
@@ -251,14 +262,23 @@ test('add with guess:true fills a category from the fetched title only when none
     train.push(item('f' + i, { title: '台中火鍋美食推薦 ' + i, summary: '好吃的火鍋店 湯頭濃郁', category: ['好吃的😋'] }));
     train.push(item('a' + i, { title: 'Claude 寫程式技巧 ' + i, summary: '用 Claude 做網站 提示詞', category: ['AI的👩‍💻'] }));
   }
-  const html = '<html><head><title>新開的火鍋店 湯頭很好吃</title></head></html>';
-  const fetch = () => ({ getResponseCode: () => 200, getContentText: () => html, getHeaders: () => ({ 'Content-Type': 'text/html' }) });
+  const htmlFor = (url) => {
+    const title = String(url).includes('new4') ? '今天天氣不錯' : '新開的火鍋店 湯頭很好吃';
+    return '<html><head><title>' + title + '</title></head></html>';
+  };
+  const fetch = (url) => ({ getResponseCode: () => 200, getContentText: () => htmlFor(url), getHeaders: () => ({ 'Content-Type': 'text/html' }) });
   const rt = makeRuntime({ items: train, fetch });
-  const guessed = rt.ctx.handleAdd_({ url: 'https://example.org/new1', guess: true });
+  const guessed = rt.ctx.handleAdd_({ url: 'https://example.org/new1', guess: true, tags: ['台中'] });
   assert.equal(guessed.ok, true);
   assert.deepEqual(Array.from(guessed.item.category), ['好吃的😋']);
-  const chosen = rt.ctx.handleAdd_({ url: 'https://example.org/new2', guess: true, category: ['好笑的😄'] });
+  assert.deepEqual(Array.from(guessed.item.tags), ['台中', 'AI自動分類']);
+  const chosen = rt.ctx.handleAdd_({ url: 'https://example.org/new2', guess: true, category: ['好笑的😄'], tags: ['自己選'] });
   assert.deepEqual(Array.from(chosen.item.category), ['好笑的😄']);
+  assert.deepEqual(Array.from(chosen.item.tags), ['自己選']);
   const noFlag = rt.ctx.handleAdd_({ url: 'https://example.org/new3' });
   assert.deepEqual(Array.from(noFlag.item.category), []);
+  assert.deepEqual(Array.from(noFlag.item.tags), []);
+  const unclear = rt.ctx.handleAdd_({ url: 'https://example.org/new4', guess: true });
+  assert.deepEqual(Array.from(unclear.item.category), []);
+  assert.deepEqual(Array.from(unclear.item.tags), []);
 });
