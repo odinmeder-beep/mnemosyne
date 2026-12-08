@@ -282,3 +282,57 @@ test('add with guess:true fills a category from the fetched title only when none
   assert.deepEqual(Array.from(unclear.item.category), []);
   assert.deepEqual(Array.from(unclear.item.tags), []);
 });
+
+test('add stores a client title, keeps the fetched summary and image, and still guesses from the page', () => {
+  const train = [];
+  for (let i = 0; i < 6; i++) {
+    train.push(item('f' + i, { title: '台中火鍋美食推薦 ' + i, summary: '好吃的火鍋店 湯頭濃郁', category: ['好吃的😋'] }));
+    train.push(item('a' + i, { title: 'Claude 寫程式技巧 ' + i, summary: '用 Claude 做網站 提示詞', category: ['AI的👩‍💻'] }));
+  }
+  const html = '<html><head>'
+    + '<meta property="og:title" content="新開的火鍋店 湯頭很好吃">'
+    + '<meta property="og:description" content="湯頭濃郁的火鍋">'
+    + '<meta property="og:image" content="https://cdn.example/pot.jpg">'
+    + '<title>ignored</title></head></html>';
+  const fetch = () => ({ getResponseCode: () => 200, getContentText: () => html, getHeaders: () => ({ 'Content-Type': 'text/html' }) });
+  const rt = makeRuntime({ items: train, fetch });
+  const before = rt.calls.length;
+  const saved = rt.ctx.handleAdd_({
+    url: 'https://example.org/titled',
+    title: '  新開的火鍋店 湯頭很好吃  ',
+    note: '備註',
+    tags: ['台中'],
+    guess: true,
+  });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.duplicate, false);
+  assert.equal(saved.item.title, '新開的火鍋店 湯頭很好吃');
+  assert.equal(saved.item.summary, '湯頭濃郁的火鍋');
+  assert.equal(saved.item.image, 'https://cdn.example/pot.jpg');
+  assert.deepEqual(Array.from(saved.item.category), ['好吃的😋']);
+  assert.deepEqual(Array.from(saved.item.tags), ['台中', 'AI自動分類']);
+  assert.equal(rt.calls.length, before + 1);
+  const row = rt.sheets.items.values.find((r) => r[1] === 'https://example.org/titled');
+  assert.equal(row[3], '新開的火鍋店 湯頭很好吃');
+  assert.equal(row[4], '湯頭濃郁的火鍋');
+  assert.equal(row[10], 'https://cdn.example/pot.jpg');
+
+  const custom = rt.ctx.handleAdd_({ url: 'https://example.org/custom', title: '我打的標題' });
+  assert.equal(custom.item.title, '我打的標題');
+  assert.equal(custom.item.summary, '湯頭濃郁的火鍋');
+  assert.equal(custom.item.image, 'https://cdn.example/pot.jpg');
+  assert.deepEqual(Array.from(custom.item.category), []);
+
+  const omitted = rt.ctx.handleAdd_({ url: 'https://example.org/omitted' });
+  assert.equal(omitted.item.title, '新開的火鍋店 湯頭很好吃');
+  assert.equal(omitted.item.summary, '湯頭濃郁的火鍋');
+
+  const blank = rt.ctx.handleAdd_({ url: 'https://example.org/blank', title: '   ' });
+  assert.equal(blank.item.title, '新開的火鍋店 湯頭很好吃');
+
+  const dup = rt.ctx.handleAdd_({ url: 'https://example.org/titled/', title: '別的標題' });
+  assert.equal(dup.ok, true);
+  assert.equal(dup.duplicate, true);
+  assert.equal(dup.item.title, '新開的火鍋店 湯頭很好吃');
+  assert.equal(rt.ctx.handleAdd_({ url: 'https://example.org/bad-title', title: 1 }).error, 'bad_request');
+});

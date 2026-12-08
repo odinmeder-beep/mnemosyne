@@ -101,7 +101,7 @@ await fetch(YOUR_EXEC_URL, {
 | action | 額外欄位 | 成功時 |
 | --- | --- | --- |
 | `list` | 無 | `{ "ok": true, "items": [ ... ] }`，新的在前 |
-| `add` | `url`，可加 `note`、`category`、`tags` | `{ "ok": true, "duplicate": false, "item": { ... } }` |
+| `add` | `url`，可加 `note`、`category`、`tags`，也可加 `title` | `{ "ok": true, "duplicate": false, "item": { ... } }` |
 | `preview` | `url` | `{ "ok": true, "preview": { "url", "platform", "title", "summary", "fetched" } }`，不寫入 |
 | `update` | `id`，加上要改的欄位 | `{ "ok": true, "item": { ... } }` |
 | `delete` | `id` | `{ "ok": true, "id": "..." }` |
@@ -109,6 +109,8 @@ await fetch(YOUR_EXEC_URL, {
 同一網址再 `add` 一次時，回傳原本那筆，並帶 `"duplicate": true`，不會新增第二筆。比對時會先把網址正規化：http 和 https、www、常見手機版前綴、結尾斜線、`#` 片段、帳號密碼，以及 utm、fbclid 這類追蹤參數都會忽略；threads.net 和 threads.com、x.com 和 twitter.com 視為同一個站。存進去的網址本身不會改。
 
 `platform` 依網址自動判斷：`threads`（threads.net、threads.com）、`instagram`、`facebook`、`x`（x.com、twitter.com），其他是 `web`。標題和摘要從網頁的 `og:title`、`og:description`、`twitter:title`、`twitter:description`、`<title>`、`meta description` 讀取。網站擋下或讀取失敗時，這兩欄留空，連結仍會存起來。
+
+若 `add` 帶了非空白的 `title`，標題就用這個，不再用抓到的標題。沒帶 `title`、或只帶空白時，仍用抓到的標題（網頁和 Android 分享就是這樣）。摘要和縮圖一律仍從網頁讀取。重複連結的判斷不變。分類猜測仍用抓到的標題和摘要（請求裡若本來就有標題，也會一併看），猜到時一樣加上「AI自動分類」。
 
 `tags` 可以傳陣列 `["閱讀","稍後"]` 或字串 `"閱讀, 稍後"`。存進表格時是逗號分隔字串，回應裡是陣列。
 
@@ -119,6 +121,15 @@ await fetch(YOUR_EXEC_URL, {
 `unauthorized`、`bad_request`、`invalid_url`、`not_found`、`unknown_action`、`not_setup`、`method_not_allowed`、`busy`、`internal_error`。
 
 `not_setup` 表示還沒有正確的 `items` 分頁，再執行一次 `setup`。`GET` 只會回 `method_not_allowed`，不會讀寫資料。
+
+## 更新：新增時可帶標題
+
+若你已經部署過舊版，擴充功能送來的標題要生效的話，請再做一次這些事，網址不會變，也不用重跑 `setup`：
+
+1. 把 `logic.js` 再貼上一次，存檔。`Code.gs` 這次沒有改。
+2. **部署** → **管理部署作業** → **編輯**（鉛筆）→ 版本選 **新版本** → **部署**。
+
+沒有部署新版本之前，`add` 仍會忽略客戶端標題，改用網頁抓到的標題。
 
 ## 更新縮圖欄位
 

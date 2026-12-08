@@ -795,19 +795,24 @@ var Mnemosyne = (function () {
     if (!category.ok) return { ok: false, error: 'bad_request' };
     var tags = readTagsInput(input.tags);
     if (!tags.ok) return { ok: false, error: 'bad_request' };
-    return {
-      ok: true,
-      fields: {
-        url: url,
-        note: note.value,
-        category: category.value,
-        tags: tags.value,
-      },
+    var fields = {
+      url: url,
+      note: note.value,
+      category: category.value,
+      tags: tags.value,
     };
+    // 沒帶 title、或只帶空白，就留給抓到的標題。帶了非空白字串才覆寫。
+    if (Object.prototype.hasOwnProperty.call(input, 'title') && input.title != null) {
+      if (typeof input.title !== 'string') return { ok: false, error: 'bad_request' };
+      var clientTitle = input.title.trim();
+      if (clientTitle) fields.title = clientTitle;
+    }
+    return { ok: true, fields: fields };
   }
 
   function buildNewItem(fields, fetched, nowIso, id) {
     var title = fetched && typeof fetched.title === 'string' ? fetched.title : '';
+    if (fields && typeof fields.title === 'string' && fields.title.trim()) title = fields.title.trim();
     var summary = fetched && typeof fetched.summary === 'string' ? fetched.summary : '';
     var image = fetched && typeof fetched.image === 'string' ? fetched.image : '';
     return {
