@@ -296,6 +296,42 @@ test('parseAddFields and buildNewItem fill platform, tags, and blank meta', () =
   assert.equal(logic.parseAddFields({}).error, 'invalid_url');
 });
 
+test('add stores an optional client title and still uses the fetched summary and image', () => {
+  const withTitle = logic.parseAddFields({
+    url: 'https://example.com/a',
+    title: '  分頁標題  ',
+    note: 'n',
+  });
+  assert.equal(withTitle.ok, true);
+  assert.equal(withTitle.fields.title, '分頁標題');
+  const stored = logic.buildNewItem(
+    withTitle.fields,
+    { title: '抓到的標題', summary: '抓到的摘要', image: 'https://cdn.example/a.jpg' },
+    NOW,
+    'uuid-2'
+  );
+  assert.equal(stored.title, '分頁標題');
+  assert.equal(stored.summary, '抓到的摘要');
+  assert.equal(stored.image, 'https://cdn.example/a.jpg');
+  assert.equal(stored.note, 'n');
+
+  const omitted = logic.parseAddFields({ url: 'https://example.com/b' });
+  assert.equal(Object.prototype.hasOwnProperty.call(omitted.fields, 'title'), false);
+  assert.equal(
+    logic.buildNewItem(omitted.fields, { title: '抓到的標題', summary: '摘要', image: 'https://cdn.example/b.jpg' }, NOW, 'uuid-3').title,
+    '抓到的標題'
+  );
+
+  const blank = logic.parseAddFields({ url: 'https://example.com/c', title: '   ' });
+  assert.equal(Object.prototype.hasOwnProperty.call(blank.fields, 'title'), false);
+  assert.equal(
+    logic.buildNewItem(blank.fields, { title: '抓到的標題', summary: '', image: '' }, NOW, 'uuid-4').title,
+    '抓到的標題'
+  );
+  assert.equal(logic.parseAddFields({ url: 'https://example.com/d', title: null }).fields.title, undefined);
+  assert.equal(logic.parseAddFields({ url: 'https://example.com/e', title: 1 }).error, 'bad_request');
+});
+
 test('findDuplicate matches normalized URLs', () => {
   const items = [sampleItem({ url: 'https://example.com/a' })];
   assert.equal(logic.findDuplicate(items, 'https://example.com/a/').id, 'id-1');
