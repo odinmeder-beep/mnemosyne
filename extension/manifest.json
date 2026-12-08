@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Mnemosyne",
   "description": "把目前的分頁存進 Mnemosyne",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "action": {
     "default_title": "存到 Mnemosyne",
     "default_popup": "popup.html",
@@ -23,7 +23,10 @@
     "page": "options.html",
     "open_in_tab": true
   },
-  "permissions": ["storage", "activeTab"],
+  "permissions": ["storage", "activeTab", "alarms"],
+  "background": {
+    "service_worker": "background.js"
+  },
   "host_permissions": [
     "https://script.google.com/*",
     "https://script.googleusercontent.com/*"

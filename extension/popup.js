@@ -1,7 +1,7 @@
 'use strict';
 
-var EXEC_URL = 'https://script.google.com/macros/s/AKfycbzjZvIIGRK6XLs6B8IpI2OQ33YeiheLJ__v-I38ybvX67vVw7h0iSxCKEFtt2zq4X3s5A/exec';
-var STORAGE_KEY = 'mnemosyne.key';
+var EXEC_URL = MnemosyneQueue.ENDPOINT;
+var STORAGE_KEY = MnemosyneQueue.KEY_STORAGE;
 var CATEGORY_CACHE = 'mnemosyne.categories';
 
 var needKey = document.getElementById('need-key');
@@ -208,29 +208,27 @@ form.addEventListener('submit', function (event) {
     showMessage(errorText('invalid_url'), false);
     return;
   }
-  var title = titleInput.value.trim();
-  saveButton.disabled = true;
-  message.hidden = true;
-  callApi('add', {
+  var item = MnemosyneQueue.normalizeItem({
     url: url,
-    note: noteInput.value.trim(),
+    title: titleInput.value,
+    note: noteInput.value,
     category: selectedNames(),
     tags: parseTags(tagsInput.value),
-  }).then(function (data) {
-    if (data.duplicate) {
-      showMessage('這個連結已經收藏過了，沒有再新增一筆。', true);
+  }, new Date().toISOString(), MnemosyneQueue.newLocalId(Date.now(), Math.random().toString(36).slice(2, 8)));
+  saveButton.disabled = true;
+  message.hidden = true;
+  var payload = {};
+  payload[MnemosyneQueue.storageKey(item.localId)] = item;
+  chrome.storage.local.set(payload, function () {
+    if (chrome.runtime.lastError) {
+      showMessage('沒能記在這台瀏覽器，請再試一次。', false);
       saveButton.disabled = false;
-      return null;
+      return;
     }
-    if (title && data.item && data.item.title !== title) {
-      return callApi('update', { id: data.item.id, title: title });
-    }
-    return data;
-  }).then(function (data) {
-    if (data) window.close();
-  }).catch(function (err) {
-    showMessage(errorText(err && err.code), false);
-    saveButton.disabled = false;
+    chrome.runtime.sendMessage({ action: 'flush' }, function () {
+      if (chrome.runtime.lastError) return;
+    });
+    window.close();
   });
 });
 
