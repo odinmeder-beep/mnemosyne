@@ -10,6 +10,8 @@
 
 var ITEMS_SHEET = 'items';
 var CATEGORIES_SHEET = 'categories';
+var LEDGER_SHEET = '記帳';
+var LEDGER_CATEGORIES_SHEET = '記帳分類';
 
 function doGet() {
   return json_({ ok: false, error: 'method_not_allowed' });
@@ -57,11 +59,12 @@ function setup() {
   var categoriesSheet = ss.getSheetByName(CATEGORIES_SHEET);
   if (!categoriesSheet) categoriesSheet = ss.insertSheet(CATEGORIES_SHEET);
   ensureHeaderRow_(categoriesSheet, Mnemosyne.CATEGORY_HEADERS);
+  ensureLedgerSheets_();
   console.log('sheets are ready');
   return 'ok';
 }
 
-var READ_ACTIONS_ = { list: true, listCategories: true, preview: true, autoCategoryStatus: true };
+var READ_ACTIONS_ = { list: true, listCategories: true, listLedger: true, preview: true, autoCategoryStatus: true };
 var LIST_CACHE_KEY_ = 'list_v1';
 var LIST_CACHE_SECONDS_ = 300;
 var LIST_CACHE_CHUNK_ = 30000;
@@ -98,6 +101,13 @@ function dispatchAction_(action, body) {
   if (action === 'autoCategoryStatus') return handleAutoCategoryStatus_();
   if (action === 'setGeminiKey') return handleSetGeminiKey_(body);
   if (action === 'ensureAutoTrigger') return handleEnsureAutoTrigger_();
+  if (action === 'listLedger') return handleListLedger_();
+  if (action === 'addExpense') return handleAddExpense_(body);
+  if (action === 'updateExpense') return handleUpdateExpense_(body);
+  if (action === 'deleteExpense') return handleDeleteExpense_(body);
+  if (action === 'addLedgerCategory') return handleAddLedgerCategory_(body);
+  if (action === 'renameLedgerCategory') return handleRenameLedgerCategory_(body);
+  if (action === 'deleteLedgerCategory') return handleDeleteLedgerCategory_(body);
   return { ok: false, error: 'unknown_action' };
 }
 
@@ -777,6 +787,206 @@ function installDailyTrigger() {
 function handleEnsureAutoTrigger_() {
   var res = installDailyTrigger();
   return { ok: true, created: res.created, count: res.count };
+}
+
+// ---- 記帳 ----
+
+function ensureLedgerSheets_() {
+  var ss = getSpreadsheet_();
+  var ledgerSheet = ss.getSheetByName(LEDGER_SHEET);
+  if (!ledgerSheet) ledgerSheet = ss.insertSheet(LEDGER_SHEET);
+  ensureHeaderRow_(ledgerSheet, Mnemosyne.LEDGER_HEADERS);
+  var categorySheet = ss.getSheetByName(LEDGER_CATEGORIES_SHEET);
+  if (!categorySheet) categorySheet = ss.insertSheet(LEDGER_CATEGORIES_SHEET);
+  ensureHeaderRow_(categorySheet, Mnemosyne.LEDGER_CATEGORY_HEADERS);
+  return { ledger: ledgerSheet, categories: categorySheet };
+}
+
+function readLedgerCategories_(sheet) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+  var values = sheet.getRange(2, 1, lastRow - 1, Mnemosyne.LEDGER_CATEGORY_HEADERS.length).getValues();
+  var categories = [];
+  for (var i = 0; i < values.length; i++) {
+    var name = String(values[i][0] || '').trim();
+    if (!name) continue;
+    categories.push({ name: name, createdAt: cellText_(values[i][1]) });
+  }
+  return categories;
+}
+
+function seedLedgerCategoriesIfEmpty_(sheet, categories) {
+  if (categories.length) return categories;
+  var seeded = Mnemosyne.seedLedgerCategories(categories, new Date().toISOString());
+  for (var i = 0; i < seeded.length; i++) {
+    sheet.appendRow([seeded[i].name, seeded[i].createdAt]);
+  }
+  return seeded;
+}
+
+function loadLedgerRows_(sheet) {
+  var lastRow = sheet.getLastRow();
+  var width = Mnemosyne.LEDGER_HEADERS.length;
+  if (lastRow < 2) return [];
+  var values = sheet.getRange(2, 1, lastRow - 1, width).getValues();
+  var entries = [];
+  for (var i = 0; i < values.length; i++) {
+    if (values[i][0] == null || String(values[i][0]) === '') continue;
+    entries.push({ rowNumber: i + 2, expense: Mnemosyne.rowToExpense(values[i]) });
+  }
+  return entries;
+}
+
+function expensesFromEntries_(entries) {
+  var expenses = [];
+  for (var i = 0; i < entries.length; i++) expenses.push(entries[i].expense);
+  return expenses;
+}
+
+function findLedgerEntry_(entries, id) {
+  for (var i = 0; i < entries.length; i++) {
+    if (entries[i].expense.id === id) return entries[i];
+  }
+  return null;
+}
+
+function writeExpenseRow_(sheet, rowNumber, expense) {
+  var width = Mnemosyne.LEDGER_HEADERS.length;
+  var range = sheet.getRange(rowNumber, 1, 1, width);
+  range.setNumberFormat('@');
+  range.setValues([Mnemosyne.expenseToRow(expense)]);
+}
+
+function handleListLedger_() {
+  return withLock_(function () {
+    var sheets = ensureLedgerSheets_();
+    var categories = seedLedgerCategoriesIfEmpty_(sheets.categories, readLedgerCategories_(sheets.categories));
+    var expenses = Mnemosyne.sortExpensesNewestFirst(expensesFromEntries_(loadLedgerRows_(sheets.ledger)));
+    return { ok: true, expenses: expenses, categories: categories };
+  });
+}
+
+function handleAddExpense_(body) {
+  var now = new Date().toISOString();
+  return withLock_(function () {
+    var sheets = ensureLedgerSheets_();
+    var categories = seedLedgerCategoriesIfEmpty_(sheets.categories, readLedgerCategories_(sheets.categories));
+    var parsed = Mnemosyne.parseAddExpense(body, categories);
+    if (!parsed.ok) return parsed;
+    var expense = Mnemosyne.buildNewExpense(parsed.fields, now, Utilities.getUuid());
+    writeExpenseRow_(sheets.ledger, sheets.ledger.getLastRow() + 1, expense);
+    return { ok: true, expense: expense };
+  });
+}
+
+function handleUpdateExpense_(body) {
+  var id = body && typeof body.id === 'string' ? body.id.trim() : '';
+  if (!id) return { ok: false, error: 'bad_request' };
+  var now = new Date().toISOString();
+  return withLock_(function () {
+    var sheets = ensureLedgerSheets_();
+    var categories = seedLedgerCategoriesIfEmpty_(sheets.categories, readLedgerCategories_(sheets.categories));
+    var entries = loadLedgerRows_(sheets.ledger);
+    var entry = findLedgerEntry_(entries, id);
+    if (!entry) return { ok: false, error: 'not_found' };
+    var applied = Mnemosyne.applyExpenseUpdate(entry.expense, body, now, categories);
+    if (!applied.ok) return applied;
+    writeExpenseRow_(sheets.ledger, entry.rowNumber, applied.expense);
+    return { ok: true, expense: applied.expense };
+  });
+}
+
+function handleDeleteExpense_(body) {
+  var id = body && typeof body.id === 'string' ? body.id.trim() : '';
+  if (!id) return { ok: false, error: 'bad_request' };
+  return withLock_(function () {
+    var sheets = ensureLedgerSheets_();
+    var entries = loadLedgerRows_(sheets.ledger);
+    var entry = findLedgerEntry_(entries, id);
+    if (!entry) return { ok: false, error: 'not_found' };
+    sheets.ledger.deleteRow(entry.rowNumber);
+    return { ok: true, id: id };
+  });
+}
+
+function handleAddLedgerCategory_(body) {
+  var now = new Date().toISOString();
+  return withLock_(function () {
+    var sheets = ensureLedgerSheets_();
+    var categories = seedLedgerCategoriesIfEmpty_(sheets.categories, readLedgerCategories_(sheets.categories));
+    var planned = Mnemosyne.planAddLedgerCategory(categories, body || {}, now);
+    if (!planned.ok) return planned;
+    sheets.categories.appendRow([planned.category.name, planned.category.createdAt]);
+    return { ok: true, category: planned.category };
+  });
+}
+
+function handleRenameLedgerCategory_(body) {
+  var from = body && typeof body.from === 'string' ? body.from.trim() : '';
+  var to = body && typeof body.to === 'string' ? body.to.trim() : '';
+  if (!from || !to) return { ok: false, error: 'bad_request' };
+  var now = new Date().toISOString();
+  return withLock_(function () {
+    var sheets = ensureLedgerSheets_();
+    var categories = seedLedgerCategoriesIfEmpty_(sheets.categories, readLedgerCategories_(sheets.categories));
+    var planned = Mnemosyne.planRenameLedgerCategory(categories, from, to);
+    if (!planned.ok) return planned;
+    var lastCatRow = sheets.categories.getLastRow();
+    if (lastCatRow >= 2) {
+      var names = sheets.categories.getRange(2, 1, lastCatRow - 1, 1).getValues();
+      for (var i = 0; i < names.length; i++) {
+        if (String(names[i][0] || '').trim() !== planned.from) continue;
+        sheets.categories.getRange(i + 2, 1).setValue(planned.to);
+        break;
+      }
+    }
+    var lastRow = sheets.ledger.getLastRow();
+    var changed = 0;
+    if (lastRow >= 2) {
+      var width = Mnemosyne.LEDGER_HEADERS.length;
+      var range = sheets.ledger.getRange(2, 1, lastRow - 1, width);
+      var values = range.getValues();
+      var res = Mnemosyne.renameLedgerCategoryInExpenses(values, planned.from, planned.to, now);
+      changed = res.changed;
+      if (changed > 0) range.setValues(values);
+    }
+    return { ok: true, changed: changed, category: planned.category };
+  });
+}
+
+function handleDeleteLedgerCategory_(body) {
+  var name = body && typeof body.name === 'string' ? body.name.trim() : '';
+  if (!name) return { ok: false, error: 'bad_request' };
+  var now = new Date().toISOString();
+  return withLock_(function () {
+    var sheets = ensureLedgerSheets_();
+    var categories = seedLedgerCategoriesIfEmpty_(sheets.categories, readLedgerCategories_(sheets.categories));
+    var planned = Mnemosyne.planDeleteLedgerCategory(categories, name);
+    if (!planned.ok) return planned;
+    var fallback = Mnemosyne.fallbackLedgerCategory(planned.categories, planned.name);
+    var lastCatRow = sheets.categories.getLastRow();
+    if (lastCatRow >= 2) {
+      var catNames = sheets.categories.getRange(2, 1, lastCatRow - 1, 1).getValues();
+      for (var r = 0; r < catNames.length; r++) {
+        if (String(catNames[r][0] || '').trim() === planned.name) {
+          sheets.categories.deleteRow(r + 2);
+          break;
+        }
+      }
+    }
+    var lastRow = sheets.ledger.getLastRow();
+    var changed = 0;
+    if (lastRow >= 2) {
+      var width = Mnemosyne.LEDGER_HEADERS.length;
+      var range = sheets.ledger.getRange(2, 1, lastRow - 1, width);
+      var values = range.getValues();
+      var res = Mnemosyne.reassignDeletedLedgerCategory(values, planned.name, fallback, now);
+      if (!res.ok) return res;
+      changed = res.changed;
+      if (changed > 0) range.setValues(values);
+    }
+    return { ok: true, changed: changed, fallback: fallback };
+  });
 }
 
 function handleAutoCategoryStatus_() {

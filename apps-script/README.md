@@ -96,7 +96,7 @@ await fetch(YOUR_EXEC_URL, {
 
 ## 7. 其他動作
 
-`action` 可以是 `list`、`add`、`update`、`delete`、`preview`。
+`action` 可以是 `list`、`add`、`update`、`delete`、`preview`。記帳動作見下方「記帳」。
 
 | action | 額外欄位 | 成功時 |
 | --- | --- | --- |
@@ -178,3 +178,28 @@ curl -L -sS -X POST "YOUR_EXEC_URL" -H "Content-Type: text/plain;charset=utf-8" 
 一次最多送 25 則，每次執行最多 4 批。只送標題、摘要、平台和分類名稱，不送筆記。遇到額度用完（429）或錯誤就安靜停下，下次再跑。
 
 AI 分好分類時，會在該則加上標籤「AI自動分類」（已有就不重複加，原本的標籤會保留）。新增時若帶 `guess: true` 且後端猜到分類，也會加上這個標籤。
+
+## 記帳
+
+記帳資料放在同一份試算表，和收藏分開。第一次用到記帳時，會自動建立 `記帳` 和 `記帳分類` 兩個分頁；也可以再執行一次 `setup`。原本的 `items`、`categories` 不會被改。
+
+`記帳` 第一列是：`id`、`amount`、`category`、`date`、`note`、`createdAt`、`updatedAt`。金額是新台幣整數。日期是 `YYYY-MM-DD`（台北）。
+
+`記帳分類` 第一列是：`name`、`createdAt`。分頁是空的時候，會先放入：餐飲、交通、購物、育兒、娛樂、其他。
+
+若你已經部署過，請再做一次：
+
+1. 把 `Code.gs` 和 `logic.js` 再貼上一次，存檔。`appsscript.json` 不用改。
+2. **部署** → **管理部署作業** → **編輯**（鉛筆）→ 版本選 **新版本** → **部署**。網址維持不變。
+
+| action | 額外欄位 | 成功時 |
+| --- | --- | --- |
+| `listLedger` | 無 | `{ "ok": true, "expenses": [ ... ], "categories": [ ... ] }`，新的在前 |
+| `addExpense` | `amount`、`category`、`date`，可加 `note` | `{ "ok": true, "expense": { ... } }` |
+| `updateExpense` | `id`，加上要改的欄位 | `{ "ok": true, "expense": { ... } }` |
+| `deleteExpense` | `id` | `{ "ok": true, "id": "..." }` |
+| `addLedgerCategory` | `name` | `{ "ok": true, "category": { ... } }` |
+| `renameLedgerCategory` | `from`、`to` | `{ "ok": true, "changed": 1, "category": { ... } }` |
+| `deleteLedgerCategory` | `name` | `{ "ok": true, "changed": 1, "fallback": "其他" }` |
+
+刪除分類時，原本用這個分類的支出會改到「其他」。至少要留一個分類。金鑰規則和收藏相同。

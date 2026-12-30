@@ -1,4 +1,4 @@
-var CACHE = 'mnemosyne-shell-v43';
+var CACHE = 'mnemosyne-shell-v44';
 var SHELL = [
   './index.html',
   './styles.css',

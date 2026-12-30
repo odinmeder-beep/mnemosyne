@@ -38,7 +38,7 @@
         <img class="brand-logo" src="./icons/icon-192.png" alt="" width="64" height="64">
         <div class="brand-text">
           <h1 class="brand">Mnemosyne</h1>
-          <p class="sub">智祥的收藏</p>
+          <p class="sub" id="brand-sub">智祥的收藏</p>
         </div>
       </div>
       <div class="header-actions">
@@ -52,6 +52,11 @@
     <div id="banner" class="banner" role="status" hidden>
       <span id="banner-text"></span>
       <button type="button" id="banner-edit" class="ghost" hidden>編輯</button>
+    </div>
+
+    <div id="screen-toggle" class="screen-toggle" hidden>
+      <button type="button" id="toggle-bookmarks" class="ghost is-on" aria-pressed="true">收藏</button>
+      <button type="button" id="toggle-ledger" class="ghost" aria-pressed="false">記帳</button>
     </div>
 
     <section id="view-list" hidden>
@@ -90,6 +95,34 @@
       </div>
       <div id="cards"></div>
       <button type="button" id="show-more" class="ghost show-more" hidden>顯示更多</button>
+    </section>
+
+    <section id="view-ledger" hidden>
+      <div class="ledger-month">
+        <button type="button" id="ledger-prev-month" class="ghost" aria-label="上一個月">上個月</button>
+        <h2 id="ledger-month-label">本月</h2>
+        <button type="button" id="ledger-next-month" class="ghost" aria-label="下一個月">下個月</button>
+      </div>
+      <p class="ledger-total-label">這個月支出</p>
+      <p id="ledger-month-total" class="ledger-total">0 元</p>
+      <div id="ledger-cat-totals" class="ledger-cat-totals"></div>
+      <div class="ledger-toolbar">
+        <button type="button" id="ledger-add">記一筆</button>
+        <button type="button" id="ledger-manage-cats" class="ghost">分類</button>
+      </div>
+      <p id="ledger-status" class="hint" role="status" hidden></p>
+      <p id="ledger-empty" class="empty" hidden>這個月還沒有支出。</p>
+      <div id="ledger-days"></div>
+      <div id="ledger-cat-panel" class="manage-section" hidden>
+        <div class="manage-head">
+          <h3>記帳分類</h3>
+        </div>
+        <div class="manage-tag-add-row">
+          <input id="ledger-new-cat-name" type="text" placeholder="新分類名稱" autocomplete="off">
+          <button type="button" id="ledger-new-cat-add" class="ghost">新增分類</button>
+        </div>
+        <div id="ledger-cat-list" class="manage-list"></div>
+      </div>
     </section>
 
     <div id="bulk-toolbar" class="bulk-toolbar" hidden>
@@ -265,6 +298,32 @@
       </details>
     </section>
   </div>
+
+  <dialog id="expense-dialog" class="modal" closedby="any" aria-labelledby="expense-dialog-title">
+    <form id="expense-form" class="modal-card">
+      <div class="modal-head">
+        <h2 id="expense-dialog-title">記一筆</h2>
+        <button type="button" id="expense-close" class="ghost icon-close" aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body">
+        <label for="expense-amount">金額（元）</label>
+        <input id="expense-amount" name="amount" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="next" required>
+        <p class="hint filter-label" id="expense-category-label">分類</p>
+        <div id="expense-category-list" class="chips" role="group" aria-labelledby="expense-category-label"></div>
+        <input id="expense-category" name="category" type="hidden">
+        <label for="expense-date">日期</label>
+        <input id="expense-date" name="date" type="date" required>
+        <label for="expense-note">備註</label>
+        <input id="expense-note" name="note" type="text" autocomplete="off" placeholder="可以不填">
+        <p id="expense-message" class="banner" role="status" hidden></p>
+        <button type="button" id="expense-delete" class="danger" hidden>刪除</button>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="expense-cancel" class="ghost">取消</button>
+        <button type="submit" id="expense-save">儲存</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="confirm" class="confirm" closedby="any" aria-labelledby="confirm-text">
     <div class="confirm-card">
