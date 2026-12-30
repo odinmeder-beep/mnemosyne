@@ -1389,3 +1389,116 @@ button.icon-btn[hidden] { display: none; }
     outline-offset: 0;
   }
 }
+
+.screen-toggle {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+}
+
+.screen-toggle button {
+  flex: 1;
+}
+
+.screen-toggle button.is-on {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.ledger-month {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.ledger-month h2 {
+  margin: 0;
+  text-align: center;
+  flex: 1;
+  font-size: 1.1rem;
+}
+
+.ledger-month button {
+  min-height: 40px;
+  padding: 0.35rem 0.75rem;
+}
+
+.ledger-total-label {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.ledger-total {
+  font-size: 2rem;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  margin: 0.15rem 0 0.75rem;
+}
+
+.ledger-cat-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.9rem;
+}
+
+.ledger-cat-total {
+  background: var(--chip);
+  border-radius: 999px;
+  padding: 0.25rem 0.7rem;
+  font-size: 0.85rem;
+}
+
+.ledger-toolbar {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.85rem;
+}
+
+.ledger-toolbar button { flex: 1; }
+
+.ledger-day {
+  margin-bottom: 1rem;
+}
+
+.ledger-day-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+  margin-bottom: 0.4rem;
+}
+
+.ledger-expense {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  width: 100%;
+  text-align: left;
+  background: var(--card);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 0.8rem 0.9rem;
+  margin-bottom: 0.45rem;
+  min-height: 44px;
+}
+
+.ledger-expense-main { min-width: 0; }
+.ledger-expense-cat { font-weight: 600; }
+.ledger-expense-note { color: var(--muted); font-size: 0.88rem; }
+.ledger-expense-amount { font-weight: 700; white-space: nowrap; }
+.ledger-expense.is-pending { outline: 1px dashed var(--accent); }
+
+#expense-amount {
+  font-size: 1.6rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+#expense-delete { margin-top: 1rem; }

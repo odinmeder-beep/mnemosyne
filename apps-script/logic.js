@@ -1352,6 +1352,387 @@ var Mnemosyne = (function () {
     return out;
   }
 
+  // ---- 記帳（只記支出）----
+
+  var LEDGER_HEADERS = Object.freeze([
+    'id',
+    'amount',
+    'category',
+    'date',
+    'note',
+    'createdAt',
+    'updatedAt',
+  ]);
+
+  var LEDGER_CATEGORY_HEADERS = Object.freeze(['name', 'createdAt']);
+
+  var DEFAULT_LEDGER_CATEGORIES = Object.freeze(['餐飲', '交通', '購物', '育兒', '娛樂', '其他']);
+
+  var MAX_LEDGER_NOTE = 500;
+  var MAX_LEDGER_CATEGORY = 40;
+  var MAX_LEDGER_AMOUNT = 999999999;
+
+  function parseLedgerAmount(value) {
+    if (typeof value === 'number') {
+      if (!isFinite(value) || Math.floor(value) !== value) return { ok: false };
+      if (value < 1 || value > MAX_LEDGER_AMOUNT) return { ok: false };
+      return { ok: true, value: value };
+    }
+    if (typeof value !== 'string') return { ok: false };
+    var text = value.trim();
+    if (!/^[1-9]\d*$/.test(text)) return { ok: false };
+    var n = Number(text);
+    if (!isFinite(n) || n > MAX_LEDGER_AMOUNT) return { ok: false };
+    return { ok: true, value: n };
+  }
+
+  function parseLedgerDate(value) {
+    if (typeof value !== 'string') return { ok: false };
+    var text = value.trim();
+    var match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+    if (!match) return { ok: false };
+    var year = Number(match[1]);
+    var month = Number(match[2]);
+    var day = Number(match[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return { ok: false };
+    var utc = new Date(Date.UTC(year, month - 1, day));
+    if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) {
+      return { ok: false };
+    }
+    return { ok: true, value: text };
+  }
+
+  function parseLedgerMonth(value) {
+    if (typeof value !== 'string') return { ok: false };
+    var text = value.trim();
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(text)) return { ok: false };
+    return { ok: true, value: text };
+  }
+
+  function parseLedgerCategoryName(value) {
+    if (typeof value !== 'string') return { ok: false, value: '' };
+    var name = value.trim();
+    if (!name || name.length > MAX_LEDGER_CATEGORY) return { ok: false, value: '' };
+    return { ok: true, value: name };
+  }
+
+  function parseLedgerNote(value) {
+    if (value == null || value === '') return { ok: true, value: '' };
+    if (typeof value !== 'string') return { ok: false, value: '' };
+    var note = value.trim();
+    if (note.length > MAX_LEDGER_NOTE) return { ok: false, value: '' };
+    return { ok: true, value: note };
+  }
+
+  function ledgerCategoryNames(categories) {
+    var names = [];
+    var list = categories || [];
+    for (var i = 0; i < list.length; i++) {
+      var name = list[i] && list[i].name != null ? String(list[i].name).trim() : '';
+      if (name) names.push(name);
+    }
+    return names;
+  }
+
+  function hasLedgerCategory(categories, name) {
+    var wanted = String(name || '').trim();
+    if (!wanted) return false;
+    var names = ledgerCategoryNames(categories);
+    for (var i = 0; i < names.length; i++) {
+      if (names[i] === wanted) return true;
+    }
+    return false;
+  }
+
+  function seedLedgerCategories(existing, nowIso) {
+    var have = {};
+    var rows = existing || [];
+    for (var i = 0; i < rows.length; i++) {
+      var known = rows[i] && rows[i].name != null ? String(rows[i].name).trim() : '';
+      if (known) have[known] = true;
+    }
+    if (rows.length) return [];
+    var created = [];
+    for (var j = 0; j < DEFAULT_LEDGER_CATEGORIES.length; j++) {
+      created.push({ name: DEFAULT_LEDGER_CATEGORIES[j], createdAt: nowIso });
+    }
+    return created;
+  }
+
+  function parseAddExpense(input, categories) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return { ok: false, error: 'bad_request' };
+    }
+    var amount = parseLedgerAmount(input.amount);
+    if (!amount.ok) return { ok: false, error: 'bad_request' };
+    var date = parseLedgerDate(input.date);
+    if (!date.ok) return { ok: false, error: 'bad_request' };
+    var category = parseLedgerCategoryName(input.category);
+    if (!category.ok) return { ok: false, error: 'bad_request' };
+    if (categories && categories.length && !hasLedgerCategory(categories, category.value)) {
+      return { ok: false, error: 'bad_request' };
+    }
+    var note = parseLedgerNote(input.note);
+    if (!note.ok) return { ok: false, error: 'bad_request' };
+    return {
+      ok: true,
+      fields: {
+        amount: amount.value,
+        category: category.value,
+        date: date.value,
+        note: note.value,
+      },
+    };
+  }
+
+  function buildNewExpense(fields, nowIso, id) {
+    return {
+      id: id,
+      amount: fields.amount,
+      category: fields.category,
+      date: fields.date,
+      note: fields.note || '',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  }
+
+  function cloneExpense(expense) {
+    return {
+      id: expense.id,
+      amount: Number(expense.amount) || 0,
+      category: expense.category == null ? '' : String(expense.category),
+      date: expense.date == null ? '' : String(expense.date),
+      note: expense.note == null ? '' : String(expense.note),
+      createdAt: expense.createdAt == null ? '' : String(expense.createdAt),
+      updatedAt: expense.updatedAt == null ? '' : String(expense.updatedAt),
+    };
+  }
+
+  function applyExpenseUpdate(expense, patch, nowIso, categories) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      return { ok: false, error: 'bad_request' };
+    }
+    var next = cloneExpense(expense);
+    var any = false;
+    if (Object.prototype.hasOwnProperty.call(patch, 'amount') && patch.amount != null) {
+      var amount = parseLedgerAmount(patch.amount);
+      if (!amount.ok) return { ok: false, error: 'bad_request' };
+      next.amount = amount.value;
+      any = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'date') && patch.date != null) {
+      var date = parseLedgerDate(patch.date);
+      if (!date.ok) return { ok: false, error: 'bad_request' };
+      next.date = date.value;
+      any = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'category') && patch.category != null) {
+      var category = parseLedgerCategoryName(patch.category);
+      if (!category.ok) return { ok: false, error: 'bad_request' };
+      if (categories && categories.length && !hasLedgerCategory(categories, category.value)) {
+        return { ok: false, error: 'bad_request' };
+      }
+      next.category = category.value;
+      any = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'note') && patch.note != null) {
+      var note = parseLedgerNote(patch.note);
+      if (!note.ok) return { ok: false, error: 'bad_request' };
+      next.note = note.value;
+      any = true;
+    }
+    if (!any) return { ok: false, error: 'bad_request' };
+    next.updatedAt = nowIso;
+    return { ok: true, expense: next };
+  }
+
+  function rowToExpense(row) {
+    var source = row || [];
+    var amount = parseLedgerAmount(cellToString(source[1]));
+    return {
+      id: cellToString(source[0]),
+      amount: amount.ok ? amount.value : 0,
+      category: cellToString(source[2]),
+      date: cellToString(source[3]),
+      note: cellToString(source[4]),
+      createdAt: cellToString(source[5]),
+      updatedAt: cellToString(source[6]),
+    };
+  }
+
+  function expenseToRow(expense) {
+    return LEDGER_HEADERS.map(function (key) {
+      var value = expense[key];
+      return value == null ? '' : String(value);
+    });
+  }
+
+  function sortExpensesNewestFirst(expenses) {
+    var list = (expenses || []).slice();
+    list.sort(function (a, b) {
+      var dateA = String(a && a.date || '');
+      var dateB = String(b && b.date || '');
+      if (dateA !== dateB) return dateA < dateB ? 1 : -1;
+      var createdA = String(a && a.createdAt || '');
+      var createdB = String(b && b.createdAt || '');
+      if (createdA !== createdB) return createdA < createdB ? 1 : -1;
+      var idA = String(a && a.id || '');
+      var idB = String(b && b.id || '');
+      if (idA === idB) return 0;
+      return idA < idB ? 1 : -1;
+    });
+    return list;
+  }
+
+  function expensesInMonth(expenses, month) {
+    var prefix = String(month || '');
+    var list = [];
+    var all = expenses || [];
+    for (var i = 0; i < all.length; i++) {
+      var date = all[i] && all[i].date != null ? String(all[i].date) : '';
+      if (date.slice(0, 7) === prefix) list.push(all[i]);
+    }
+    return list;
+  }
+
+  function sumExpenseAmounts(expenses) {
+    var total = 0;
+    var list = expenses || [];
+    for (var i = 0; i < list.length; i++) {
+      var amount = Number(list[i] && list[i].amount);
+      if (isFinite(amount) && amount > 0) total += Math.floor(amount);
+    }
+    return total;
+  }
+
+  function groupExpensesByDay(expenses) {
+    var sorted = sortExpensesNewestFirst(expenses);
+    var groups = [];
+    var current = null;
+    for (var i = 0; i < sorted.length; i++) {
+      var date = String(sorted[i].date || '');
+      if (!current || current.date !== date) {
+        current = { date: date, expenses: [], total: 0 };
+        groups.push(current);
+      }
+      current.expenses.push(sorted[i]);
+      current.total += Number(sorted[i].amount) || 0;
+    }
+    return groups;
+  }
+
+  function categorySubtotals(expenses) {
+    var totals = {};
+    var order = [];
+    var list = expenses || [];
+    for (var i = 0; i < list.length; i++) {
+      var name = list[i] && list[i].category != null ? String(list[i].category).trim() : '';
+      if (!name) name = '其他';
+      if (!Object.prototype.hasOwnProperty.call(totals, name)) {
+        totals[name] = 0;
+        order.push(name);
+      }
+      totals[name] += Number(list[i].amount) || 0;
+    }
+    order.sort(function (a, b) {
+      if (totals[b] !== totals[a]) return totals[b] - totals[a];
+      return a < b ? -1 : 1;
+    });
+    return order.map(function (name) {
+      return { category: name, total: totals[name] };
+    });
+  }
+
+  function planAddLedgerCategory(categories, input, nowIso) {
+    var parsed = parseLedgerCategoryName(input && input.name);
+    if (!parsed.ok) return { ok: false, error: 'bad_request' };
+    if (hasLedgerCategory(categories, parsed.value)) return { ok: false, error: 'duplicate' };
+    return { ok: true, category: { name: parsed.value, createdAt: nowIso } };
+  }
+
+  function planRenameLedgerCategory(categories, from, to) {
+    var source = parseLedgerCategoryName(from);
+    var target = parseLedgerCategoryName(to);
+    if (!source.ok || !target.ok) return { ok: false, error: 'bad_request' };
+    if (!hasLedgerCategory(categories, source.value)) return { ok: false, error: 'not_found' };
+    if (source.value !== target.value && hasLedgerCategory(categories, target.value)) {
+      return { ok: false, error: 'duplicate' };
+    }
+    var next = [];
+    var list = categories || [];
+    var renamed = null;
+    for (var i = 0; i < list.length; i++) {
+      var name = list[i] && list[i].name != null ? String(list[i].name).trim() : '';
+      if (!name) continue;
+      if (name === source.value) {
+        renamed = { name: target.value, createdAt: list[i].createdAt || '' };
+        next.push(renamed);
+      } else {
+        next.push({ name: name, createdAt: list[i].createdAt || '' });
+      }
+    }
+    return { ok: true, categories: next, category: renamed, from: source.value, to: target.value };
+  }
+
+  function planDeleteLedgerCategory(categories, name) {
+    var parsed = parseLedgerCategoryName(name);
+    if (!parsed.ok) return { ok: false, error: 'bad_request' };
+    if (!hasLedgerCategory(categories, parsed.value)) return { ok: false, error: 'not_found' };
+    var next = [];
+    var list = categories || [];
+    for (var i = 0; i < list.length; i++) {
+      var current = list[i] && list[i].name != null ? String(list[i].name).trim() : '';
+      if (!current || current === parsed.value) continue;
+      next.push({ name: current, createdAt: list[i].createdAt || '' });
+    }
+    if (!next.length) return { ok: false, error: 'bad_request' };
+    return { ok: true, categories: next, name: parsed.value };
+  }
+
+  function renameLedgerCategoryInExpenses(rows, from, to, nowIso) {
+    var source = String(from || '').trim();
+    var target = String(to || '').trim();
+    var changed = 0;
+    var list = rows || [];
+    var categoryIndex = LEDGER_HEADERS.indexOf('category');
+    var updatedIndex = LEDGER_HEADERS.indexOf('updatedAt');
+    for (var i = 0; i < list.length; i++) {
+      var row = list[i];
+      if (!row) continue;
+      if (String(row[categoryIndex] || '').trim() !== source) continue;
+      row[categoryIndex] = target;
+      row[updatedIndex] = nowIso;
+      changed += 1;
+    }
+    return { ok: true, changed: changed };
+  }
+
+  function fallbackLedgerCategory(categories, deletedName) {
+    if (hasLedgerCategory(categories, '其他') && deletedName !== '其他') return '其他';
+    var names = ledgerCategoryNames(categories);
+    return names.length ? names[0] : '';
+  }
+
+  function reassignDeletedLedgerCategory(rows, deletedName, fallback, nowIso) {
+    var source = String(deletedName || '').trim();
+    var target = String(fallback || '').trim();
+    var changed = 0;
+    var list = rows || [];
+    var categoryIndex = LEDGER_HEADERS.indexOf('category');
+    var updatedIndex = LEDGER_HEADERS.indexOf('updatedAt');
+    if (!target) return { ok: false, error: 'bad_request', changed: 0 };
+    for (var i = 0; i < list.length; i++) {
+      var row = list[i];
+      if (!row) continue;
+      if (String(row[categoryIndex] || '').trim() !== source) continue;
+      row[categoryIndex] = target;
+      row[updatedIndex] = nowIso;
+      changed += 1;
+    }
+    return { ok: true, changed: changed };
+  }
+
   return {
     ITEMS_HEADERS: ITEMS_HEADERS,
     USER_FIELDS: USER_FIELDS,
@@ -1403,6 +1784,30 @@ var Mnemosyne = (function () {
     withAutoCategoryTag: withAutoCategoryTag,
     applyAutoCategory: applyAutoCategory,
     mergeSkipKeys: mergeSkipKeys,
+    LEDGER_HEADERS: LEDGER_HEADERS,
+    LEDGER_CATEGORY_HEADERS: LEDGER_CATEGORY_HEADERS,
+    DEFAULT_LEDGER_CATEGORIES: DEFAULT_LEDGER_CATEGORIES,
+    parseLedgerAmount: parseLedgerAmount,
+    parseLedgerDate: parseLedgerDate,
+    parseLedgerMonth: parseLedgerMonth,
+    seedLedgerCategories: seedLedgerCategories,
+    parseAddExpense: parseAddExpense,
+    buildNewExpense: buildNewExpense,
+    applyExpenseUpdate: applyExpenseUpdate,
+    rowToExpense: rowToExpense,
+    expenseToRow: expenseToRow,
+    sortExpensesNewestFirst: sortExpensesNewestFirst,
+    expensesInMonth: expensesInMonth,
+    sumExpenseAmounts: sumExpenseAmounts,
+    groupExpensesByDay: groupExpensesByDay,
+    categorySubtotals: categorySubtotals,
+    planAddLedgerCategory: planAddLedgerCategory,
+    planRenameLedgerCategory: planRenameLedgerCategory,
+    planDeleteLedgerCategory: planDeleteLedgerCategory,
+    renameLedgerCategoryInExpenses: renameLedgerCategoryInExpenses,
+    fallbackLedgerCategory: fallbackLedgerCategory,
+    reassignDeletedLedgerCategory: reassignDeletedLedgerCategory,
+    hasLedgerCategory: hasLedgerCategory,
   };
 })();
 

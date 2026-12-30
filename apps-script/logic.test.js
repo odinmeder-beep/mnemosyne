@@ -780,3 +780,98 @@ test('the Gemini key is read from script properties and is not hard-coded', () =
   assert.equal(combined.includes("AIza"), false);
   assert.equal(combined.includes("PropertiesService.getScriptProperties().getProperty(GEMINI_KEY_PROP_)"), true);
 });
+
+// ---- 記帳 ----
+
+test('parseLedgerAmount accepts positive integers only', () => {
+  assert.deepEqual(logic.parseLedgerAmount(120), { ok: true, value: 120 });
+  assert.deepEqual(logic.parseLedgerAmount('80'), { ok: true, value: 80 });
+  assert.equal(logic.parseLedgerAmount(0).ok, false);
+  assert.equal(logic.parseLedgerAmount(-3).ok, false);
+  assert.equal(logic.parseLedgerAmount(1.5).ok, false);
+  assert.equal(logic.parseLedgerAmount('01').ok, false);
+  assert.equal(logic.parseLedgerAmount('').ok, false);
+  assert.equal(logic.parseLedgerAmount('12元').ok, false);
+});
+
+test('parseLedgerDate accepts real calendar days', () => {
+  assert.deepEqual(logic.parseLedgerDate('2026-12-30'), { ok: true, value: '2026-12-30' });
+  assert.equal(logic.parseLedgerDate('2026-02-29').ok, false);
+  assert.equal(logic.parseLedgerDate('2026-13-01').ok, false);
+  assert.equal(logic.parseLedgerDate('2026/12/30').ok, false);
+  assert.equal(logic.parseLedgerMonth('2026-12').ok, true);
+  assert.equal(logic.parseLedgerMonth('2026-13').ok, false);
+});
+
+test('seedLedgerCategories writes the default names only when the list is empty', () => {
+  const seeded = logic.seedLedgerCategories([], NOW);
+  assert.deepEqual(seeded.map((row) => row.name), ['餐飲', '交通', '購物', '育兒', '娛樂', '其他']);
+  assert.equal(logic.seedLedgerCategories([{ name: '餐飲', createdAt: NOW }], NOW).length, 0);
+});
+
+test('parseAddExpense requires amount, date and a known category', () => {
+  const cats = [{ name: '餐飲' }, { name: '交通' }];
+  const ok = logic.parseAddExpense({ amount: '150', category: '餐飲', date: '2026-12-30', note: ' 午餐 ' }, cats);
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.fields, { amount: 150, category: '餐飲', date: '2026-12-30', note: '午餐' });
+  assert.equal(logic.parseAddExpense({ amount: 0, category: '餐飲', date: '2026-12-30' }, cats).ok, false);
+  assert.equal(logic.parseAddExpense({ amount: 10, category: '娛樂', date: '2026-12-30' }, cats).ok, false);
+  assert.equal(logic.parseAddExpense({ amount: 10, category: '餐飲', date: '明天' }, cats).ok, false);
+});
+
+test('month totals, day groups and category subtotals use the selected month', () => {
+  const expenses = [
+    { id: 'a', amount: 100, category: '餐飲', date: '2026-12-30', createdAt: '2026-12-30T01:00:00.000Z' },
+    { id: 'b', amount: 40, category: '交通', date: '2026-12-30', createdAt: '2026-12-30T02:00:00.000Z' },
+    { id: 'c', amount: 70, category: '餐飲', date: '2026-12-28', createdAt: '2026-12-28T01:00:00.000Z' },
+    { id: 'd', amount: 999, category: '購物', date: '2026-11-30', createdAt: '2026-11-30T01:00:00.000Z' },
+  ];
+  const month = logic.expensesInMonth(expenses, '2026-12');
+  assert.equal(logic.sumExpenseAmounts(month), 210);
+  const days = logic.groupExpensesByDay(month);
+  assert.equal(days.length, 2);
+  assert.equal(days[0].date, '2026-12-30');
+  assert.equal(days[0].total, 140);
+  assert.deepEqual(days[0].expenses.map((row) => row.id), ['b', 'a']);
+  assert.equal(days[1].date, '2026-12-28');
+  assert.equal(days[1].total, 70);
+  assert.deepEqual(logic.categorySubtotals(month), [
+    { category: '餐飲', total: 170 },
+    { category: '交通', total: 40 },
+  ]);
+});
+
+test('ledger category rename and delete keep remaining names unique', () => {
+  const cats = [
+    { name: '餐飲', createdAt: NOW },
+    { name: '交通', createdAt: NOW },
+    { name: '其他', createdAt: NOW },
+  ];
+  assert.equal(logic.planAddLedgerCategory(cats, { name: '餐飲' }, NOW).error, 'duplicate');
+  const added = logic.planAddLedgerCategory(cats, { name: ' 孝親 ' }, NOW);
+  assert.equal(added.ok, true);
+  assert.equal(added.category.name, '孝親');
+  const renamed = logic.planRenameLedgerCategory(cats, '交通', '通勤');
+  assert.equal(renamed.ok, true);
+  assert.equal(renamed.category.name, '通勤');
+  assert.equal(logic.planRenameLedgerCategory(cats, '交通', '餐飲').error, 'duplicate');
+  const deleted = logic.planDeleteLedgerCategory(cats, '交通');
+  assert.equal(deleted.ok, true);
+  assert.deepEqual(deleted.categories.map((row) => row.name), ['餐飲', '其他']);
+  assert.equal(logic.fallbackLedgerCategory(deleted.categories, '交通'), '其他');
+  assert.equal(logic.planDeleteLedgerCategory([{ name: '其他', createdAt: NOW }], '其他').error, 'bad_request');
+});
+
+test('renaming or deleting a ledger category updates expense rows', () => {
+  const rows = [
+    ['1', '100', '交通', '2026-12-30', '', NOW, NOW],
+    ['2', '50', '餐飲', '2026-12-30', '', NOW, NOW],
+  ];
+  const renamed = logic.renameLedgerCategoryInExpenses(rows, '交通', '通勤', LATER);
+  assert.equal(renamed.changed, 1);
+  assert.equal(rows[0][2], '通勤');
+  assert.equal(rows[0][6], LATER);
+  const moved = logic.reassignDeletedLedgerCategory(rows, '通勤', '其他', LATER);
+  assert.equal(moved.changed, 1);
+  assert.equal(rows[0][2], '其他');
+});

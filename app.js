@@ -336,6 +336,11 @@ var viewList = document.getElementById('view-list');
 var viewForm = document.getElementById('view-form');
 var viewSettings = document.getElementById('view-settings');
 var viewManage = document.getElementById('view-manage');
+var viewLedger = document.getElementById('view-ledger');
+var screenToggle = document.getElementById('screen-toggle');
+var toggleBookmarks = document.getElementById('toggle-bookmarks');
+var toggleLedger = document.getElementById('toggle-ledger');
+var brandSub = document.getElementById('brand-sub');
 var settingsToManage = document.getElementById('settings-to-manage');
 var manageCategoryList = document.getElementById('manage-category-list');
 var manageNewCategoryBtn = document.getElementById('manage-new-category');
@@ -796,10 +801,23 @@ function shareLabel(item) {
 
 function setHeader() {
   var configured = hasSettings();
-  navAdd.hidden = currentView !== 'list';
+  var main = currentView === 'list' || currentView === 'ledger';
+  navAdd.hidden = !main;
+  navAdd.setAttribute('aria-label', currentView === 'ledger' ? '記一筆' : '新增');
+  navAdd.setAttribute('title', currentView === 'ledger' ? '記一筆' : '新增');
   if (navManage) navManage.hidden = currentView !== 'list';
-  navSettings.hidden = currentView !== 'list';
-  navBack.hidden = currentView === 'list' || !configured;
+  navSettings.hidden = !main;
+  navBack.hidden = main || !configured;
+  if (screenToggle) screenToggle.hidden = !main || !configured;
+  if (toggleBookmarks) {
+    toggleBookmarks.classList.toggle('is-on', currentView === 'list');
+    toggleBookmarks.setAttribute('aria-pressed', currentView === 'list' ? 'true' : 'false');
+  }
+  if (toggleLedger) {
+    toggleLedger.classList.toggle('is-on', currentView === 'ledger');
+    toggleLedger.setAttribute('aria-pressed', currentView === 'ledger' ? 'true' : 'false');
+  }
+  if (brandSub) brandSub.textContent = currentView === 'ledger' ? '智祥的記帳' : '智祥的收藏';
 }
 
 function setView(name) {
@@ -809,6 +827,7 @@ function setView(name) {
   else closeDialog(viewForm);
   viewSettings.hidden = name !== 'settings';
   if (viewManage) viewManage.hidden = name !== 'manage';
+  if (viewLedger) viewLedger.hidden = name !== 'ledger';
   setHeader();
   if (name === 'list') restorePendingFocus();
 }
@@ -2448,6 +2467,7 @@ function renderRoute() {
   if (hash !== '#/' && selectionMode) leaveSelectionMode();
   if (hash === '#/settings') showSettings();
   else if (hash === '#/manage') showManage();
+  else if (hash === '#/ledger') showLedger();
   else if (hash === '#/add') showForm(null);
   else if (hash.indexOf('#/edit/') === 0) showForm(decodeURIComponent(hash.slice('#/edit/'.length)));
   else showList();
@@ -2863,7 +2883,11 @@ categoryForm.addEventListener('submit', function (event) {
 });
 
 navBack.addEventListener('click', function () { openList(); });
-navAdd.addEventListener('click', function () { rememberDialogFocus('#nav-add'); location.hash = '#/add'; });
+navAdd.addEventListener('click', function () {
+  rememberDialogFocus('#nav-add');
+  if (currentView === 'ledger') openExpenseForm(null);
+  else location.hash = '#/add';
+});
 navSettings.addEventListener('click', function () { location.hash = '#/settings'; });
 document.getElementById('empty-add').addEventListener('click', function () { rememberDialogFocus('#empty-add'); location.hash = '#/add'; });
 clearFiltersBtn.addEventListener('click', function () {
@@ -3080,6 +3104,13 @@ clearSettingsBtn.addEventListener('click', function () {
   localStorage.removeItem(STORAGE_KEY);
   localStorage.removeItem(ITEMS_CACHE_KEY);
   localStorage.removeItem('mnemosyne.categoriesCache');
+  localStorage.removeItem(LEDGER_CACHE_KEY);
+  localStorage.removeItem(LEDGER_CATS_CACHE_KEY);
+  localStorage.removeItem(LEDGER_PENDING_KEY);
+  expenses = [];
+  ledgerCategories = [];
+  ledgerLoaded = false;
+  ledgerPendingOps = [];
   items = [];
   itemsLoaded = false;
   secretKeyInput.value = '';
@@ -3220,6 +3251,657 @@ if (tagForm) {
   });
 }
 
+var LEDGER_CACHE_KEY = 'mnemosyne.ledgerCache';
+var LEDGER_CATS_CACHE_KEY = 'mnemosyne.ledgerCategoriesCache';
+var LEDGER_PENDING_KEY = 'mnemosyne.ledgerPendingOps';
+var expenses = [];
+var ledgerCategories = [];
+var ledgerLoaded = false;
+var ledgerPendingOps = [];
+var ledgerMonth = taipeiDay(new Date()).slice(0, 7);
+var ledgerFlushing = false;
+var ledgerFlushAgain = false;
+var ledgerFlushTimer = null;
+var ledgerPendingError = '';
+var editingExpenseId = null;
+var ledgerCatsOpen = false;
+var swipeStart = null;
+var swipeConsumed = false;
+
+var ledgerMonthLabel = document.getElementById('ledger-month-label');
+var ledgerMonthTotal = document.getElementById('ledger-month-total');
+var ledgerCatTotals = document.getElementById('ledger-cat-totals');
+var ledgerDays = document.getElementById('ledger-days');
+var ledgerEmpty = document.getElementById('ledger-empty');
+var ledgerStatus = document.getElementById('ledger-status');
+var ledgerAddBtn = document.getElementById('ledger-add');
+var ledgerManageCatsBtn = document.getElementById('ledger-manage-cats');
+var ledgerCatPanel = document.getElementById('ledger-cat-panel');
+var ledgerCatList = document.getElementById('ledger-cat-list');
+var ledgerNewCatName = document.getElementById('ledger-new-cat-name');
+var ledgerNewCatAdd = document.getElementById('ledger-new-cat-add');
+var ledgerPrevMonth = document.getElementById('ledger-prev-month');
+var ledgerNextMonth = document.getElementById('ledger-next-month');
+var expenseDialog = document.getElementById('expense-dialog');
+var expenseForm = document.getElementById('expense-form');
+var expenseDialogTitle = document.getElementById('expense-dialog-title');
+var expenseAmount = document.getElementById('expense-amount');
+var expenseCategory = document.getElementById('expense-category');
+var expenseCategoryList = document.getElementById('expense-category-list');
+var expenseDate = document.getElementById('expense-date');
+var expenseNote = document.getElementById('expense-note');
+var expenseMessage = document.getElementById('expense-message');
+var expenseDeleteBtn = document.getElementById('expense-delete');
+var expenseSaveBtn = document.getElementById('expense-save');
+
+function formatTwd(amount) {
+  var n = Math.floor(Number(amount) || 0);
+  return n.toLocaleString('zh-TW') + ' 元';
+}
+
+function monthLabel(month) {
+  var parts = String(month || '').split('-');
+  if (parts.length < 2) return '本月';
+  return parts[0] + '年' + String(Number(parts[1])) + '月';
+}
+
+function shiftMonth(month, delta) {
+  var parts = String(month || '').split('-').map(Number);
+  var date = new Date(Date.UTC(parts[0], parts[1] - 1 + delta, 1));
+  return date.getUTCFullYear() + '-' + String(date.getUTCMonth() + 1).padStart(2, '0');
+}
+
+function defaultLedgerCategories() {
+  return (Mnemosyne.DEFAULT_LEDGER_CATEGORIES || ['餐飲', '交通', '購物', '育兒', '娛樂', '其他']).map(function (name) {
+    return { name: name, createdAt: '' };
+  });
+}
+
+function saveLedgerCache() {
+  try {
+    localStorage.setItem(LEDGER_CACHE_KEY, JSON.stringify(expenses.map(function (row) {
+      return {
+        id: row.id,
+        amount: row.amount,
+        category: row.category,
+        date: row.date,
+        note: row.note || '',
+        createdAt: row.createdAt || '',
+        updatedAt: row.updatedAt || '',
+      };
+    })));
+    localStorage.setItem(LEDGER_CATS_CACHE_KEY, JSON.stringify(ledgerCategories));
+  } catch (err) {}
+}
+
+function loadLedgerPendingOps() {
+  try {
+    var raw = localStorage.getItem(LEDGER_PENDING_KEY);
+    ledgerPendingOps = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(ledgerPendingOps)) ledgerPendingOps = [];
+  } catch (err) { ledgerPendingOps = []; }
+}
+
+function saveLedgerPendingOps() {
+  try { localStorage.setItem(LEDGER_PENDING_KEY, JSON.stringify(ledgerPendingOps)); } catch (err) {}
+}
+
+function applyLedgerPending(serverExpenses) {
+  var result = (serverExpenses || []).filter(function (row) {
+    return !ledgerPendingOps.some(function (op) { return op.action === 'deleteExpense' && op.id === row.id; });
+  }).map(function (row) {
+    var updateOp = null;
+    ledgerPendingOps.forEach(function (op) {
+      if (op.action === 'updateExpense' && op.id === row.id) updateOp = op;
+    });
+    if (!updateOp) return row;
+    return Object.assign({}, row, updateOp.payload, { _pending: true });
+  });
+  ledgerPendingOps.filter(function (op) { return op.action === 'addExpense'; }).toReversed().forEach(function (op) {
+    result = result.filter(function (row) { return row.id !== op.id; });
+    result.unshift({
+      id: op.id,
+      amount: op.payload.amount,
+      category: op.payload.category,
+      date: op.payload.date,
+      note: op.payload.note || '',
+      createdAt: op.createdAt,
+      updatedAt: op.createdAt,
+      _pending: true,
+    });
+  });
+  return Mnemosyne.sortExpensesNewestFirst(result);
+}
+
+function loadLedgerCache() {
+  loadLedgerPendingOps();
+  try {
+    var saved = JSON.parse(localStorage.getItem(LEDGER_CACHE_KEY) || 'null');
+    if (Array.isArray(saved)) {
+      expenses = applyLedgerPending(saved);
+      ledgerLoaded = true;
+    }
+  } catch (err) {}
+  try {
+    var cats = JSON.parse(localStorage.getItem(LEDGER_CATS_CACHE_KEY) || 'null');
+    if (Array.isArray(cats) && cats.length) ledgerCategories = cats;
+  } catch (err) {}
+  if (!ledgerCategories.length) ledgerCategories = defaultLedgerCategories();
+}
+
+function enqueueLedgerOp(action, id, payload) {
+  var i;
+  if (action === 'updateExpense') {
+    for (i = 0; i < ledgerPendingOps.length; i++) {
+      if (ledgerPendingOps[i].id === id && (ledgerPendingOps[i].action === 'addExpense' || ledgerPendingOps[i].action === 'updateExpense')) {
+        Object.keys(payload).forEach(function (key) { ledgerPendingOps[i].payload[key] = payload[key]; });
+        saveLedgerPendingOps();
+        return;
+      }
+    }
+  }
+  if (action === 'deleteExpense') {
+    for (i = 0; i < ledgerPendingOps.length; i++) {
+      if (ledgerPendingOps[i].id === id && ledgerPendingOps[i].action === 'addExpense') {
+        ledgerPendingOps = ledgerPendingOps.filter(function (op) { return op.id !== id; });
+        saveLedgerPendingOps();
+        return;
+      }
+    }
+    ledgerPendingOps = ledgerPendingOps.filter(function (op) { return !(op.id === id && op.action === 'updateExpense'); });
+  }
+  ledgerPendingOps.push({ opId: genLocalId(), action: action, id: id, payload: payload || {}, createdAt: new Date().toISOString() });
+  saveLedgerPendingOps();
+}
+
+function renderLedgerStatus() {
+  if (!ledgerStatus) return;
+  var n = ledgerPendingOps.length;
+  if (n > 0) {
+    ledgerStatus.hidden = false;
+    ledgerStatus.textContent = ledgerPendingError || ('有 ' + n + ' 筆帳等連上網路後自動送出');
+  } else {
+    ledgerStatus.hidden = true;
+    ledgerStatus.textContent = '';
+  }
+}
+
+function scheduleLedgerFlush() {
+  if (ledgerFlushTimer) return;
+  if (!ledgerPendingOps.length) return;
+  ledgerFlushTimer = setTimeout(function () {
+    ledgerFlushTimer = null;
+    flushLedgerPendingOps();
+    if (ledgerPendingOps.length) scheduleLedgerFlush();
+  }, 30000);
+}
+
+function replaceLedgerPendingId(oldId, newId) {
+  expenses.forEach(function (row) { if (row.id === oldId) row.id = newId; });
+  ledgerPendingOps.forEach(function (op) { if (op.id === oldId) op.id = newId; });
+}
+
+function flushLedgerPendingOps() {
+  if (ledgerFlushing) { ledgerFlushAgain = true; return Promise.resolve(); }
+  if (!ledgerPendingOps.length || !navigator.onLine) return Promise.resolve();
+  if (ledgerFlushTimer) {
+    clearTimeout(ledgerFlushTimer);
+    ledgerFlushTimer = null;
+  }
+  ledgerFlushing = true;
+  ledgerPendingError = '';
+  renderLedgerStatus();
+  function sendNext() {
+    if (!ledgerPendingOps.length) return Promise.resolve();
+    var op = ledgerPendingOps[0];
+    var extra = Object.assign({}, op.payload || {});
+    if (op.action !== 'addExpense') extra.id = op.id;
+    return callApi(op.action, extra).then(function (result) {
+      var cancelled = ledgerPendingOps.indexOf(op) === -1;
+      if (op.action === 'addExpense') {
+        var saved = result.expense || {};
+        if (saved.id) replaceLedgerPendingId(op.id, saved.id);
+        expenses = expenses.filter(function (row) { return row.id !== op.id && (!saved.id || row.id !== saved.id); });
+        if (saved.id) expenses.unshift(saved);
+      }
+      ledgerPendingOps = ledgerPendingOps.filter(function (entry) { return entry !== op; });
+      if (cancelled && op.action === 'addExpense' && result.expense && result.expense.id) {
+        expenses = expenses.filter(function (row) { return row.id !== result.expense.id; });
+        ledgerPendingOps.unshift({ opId: genLocalId(), action: 'deleteExpense', id: result.expense.id, payload: {}, createdAt: new Date().toISOString() });
+      }
+      saveLedgerPendingOps();
+      saveLedgerCache();
+      return sendNext();
+    }).catch(function (err) {
+      if ((op.action === 'updateExpense' || op.action === 'deleteExpense') && err && err.code === 'not_found') {
+        ledgerPendingOps.shift();
+        saveLedgerPendingOps();
+        return sendNext();
+      }
+      if (err && (err.code === 'network' || err.code === 'busy')) return;
+      ledgerPendingError = errorMessage(err);
+      renderLedgerStatus();
+    });
+  }
+  return sendNext().then(function () {
+    ledgerFlushing = false;
+    saveLedgerPendingOps();
+    if (ledgerFlushAgain && ledgerPendingOps.length && !ledgerPendingError) {
+      ledgerFlushAgain = false;
+      return flushLedgerPendingOps();
+    }
+    ledgerFlushAgain = false;
+    if (!ledgerPendingOps.length) {
+      ledgerPendingError = '';
+      return refreshLedger().catch(function () {});
+    }
+    scheduleLedgerFlush();
+  }).then(function () {
+    renderLedgerStatus();
+    if (currentView === 'ledger') renderLedger();
+  }).catch(function () {
+    ledgerFlushing = false;
+    scheduleLedgerFlush();
+  });
+}
+
+function refreshLedger() {
+  return callApi('listLedger').then(function (data) {
+    expenses = applyLedgerPending(Array.isArray(data.expenses) ? data.expenses : []);
+    ledgerCategories = Array.isArray(data.categories) && data.categories.length ? data.categories : defaultLedgerCategories();
+    ledgerLoaded = true;
+    saveLedgerCache();
+    return data;
+  });
+}
+
+function monthExpenses() {
+  return Mnemosyne.expensesInMonth(expenses, ledgerMonth);
+}
+
+function renderLedger() {
+  if (!viewLedger) return;
+  if (ledgerMonthLabel) ledgerMonthLabel.textContent = monthLabel(ledgerMonth);
+  var monthRows = monthExpenses();
+  if (ledgerMonthTotal) ledgerMonthTotal.textContent = formatTwd(Mnemosyne.sumExpenseAmounts(monthRows));
+  if (ledgerCatTotals) {
+    ledgerCatTotals.replaceChildren();
+    Mnemosyne.categorySubtotals(monthRows).forEach(function (row) {
+      var chip = document.createElement('span');
+      chip.className = 'ledger-cat-total';
+      chip.textContent = row.category + ' ' + formatTwd(row.total);
+      ledgerCatTotals.appendChild(chip);
+    });
+  }
+  if (ledgerDays) ledgerDays.replaceChildren();
+  var groups = Mnemosyne.groupExpensesByDay(monthRows);
+  if (ledgerEmpty) ledgerEmpty.hidden = groups.length > 0;
+  groups.forEach(function (group) {
+    var box = document.createElement('section');
+    box.className = 'ledger-day';
+    var head = document.createElement('div');
+    head.className = 'ledger-day-head';
+    var day = document.createElement('span');
+    day.textContent = formatLedgerDay(group.date);
+    var sub = document.createElement('span');
+    sub.textContent = formatTwd(group.total);
+    head.append(day, sub);
+    box.appendChild(head);
+    group.expenses.forEach(function (expense) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ledger-expense' + (expense._pending ? ' is-pending' : '');
+      btn.setAttribute('data-id', expense.id);
+      var main = document.createElement('span');
+      main.className = 'ledger-expense-main';
+      var cat = document.createElement('span');
+      cat.className = 'ledger-expense-cat';
+      cat.textContent = expense.category || '其他';
+      main.appendChild(cat);
+      if (expense.note) {
+        var note = document.createElement('span');
+        note.className = 'ledger-expense-note';
+        note.textContent = expense.note;
+        main.appendChild(document.createElement('br'));
+        main.appendChild(note);
+      }
+      if (expense._pending) {
+        var pending = document.createElement('span');
+        pending.className = 'ledger-expense-note';
+        pending.textContent = '待同步';
+        main.appendChild(document.createElement('br'));
+        main.appendChild(pending);
+      }
+      var amount = document.createElement('span');
+      amount.className = 'ledger-expense-amount';
+      amount.textContent = formatTwd(expense.amount);
+      btn.append(main, amount);
+      btn.addEventListener('click', function () { openExpenseForm(expense.id); });
+      box.appendChild(btn);
+    });
+    ledgerDays.appendChild(box);
+  });
+  renderLedgerStatus();
+  renderLedgerCategoryPanel();
+}
+
+function formatLedgerDay(day) {
+  var today = taipeiDay(new Date());
+  if (day === today) return '今天';
+  var parts = today.split('-').map(Number);
+  var prev = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]) - 86400000);
+  var yesterday = prev.getUTCFullYear() + '-' + String(prev.getUTCMonth() + 1).padStart(2, '0') + '-' + String(prev.getUTCDate()).padStart(2, '0');
+  if (day === yesterday) return '昨天';
+  var bits = String(day || '').split('-');
+  if (bits.length < 3) return day || '';
+  return String(Number(bits[1])) + '/' + String(Number(bits[2]));
+}
+
+function showLedger() {
+  var token = ++renderToken;
+  setView('ledger');
+  clearBanner();
+  if (!ledgerLoaded) renderLedger();
+  else renderLedger();
+  refreshLedger().then(function () {
+    if (token !== renderToken) return;
+    renderLedger();
+  }).catch(function (err) {
+    if (token !== renderToken) return;
+    renderLedger();
+    if (!(err && err.code === 'network' && ledgerLoaded)) showBanner(err);
+  });
+}
+
+function renderExpenseCategories(selected) {
+  if (!expenseCategoryList) return;
+  expenseCategoryList.replaceChildren();
+  var names = ledgerCategories.map(function (row) { return row.name; }).filter(Boolean);
+  if (!names.length) names = defaultLedgerCategories().map(function (row) { return row.name; });
+  var current = selected || names[0] || '其他';
+  names.forEach(function (name) {
+    var chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip' + (name === current ? ' is-on' : '');
+    chip.textContent = name;
+    chip.addEventListener('click', function () {
+      expenseCategory.value = name;
+      renderExpenseCategories(name);
+    });
+    expenseCategoryList.appendChild(chip);
+  });
+  expenseCategory.value = current;
+}
+
+function openExpenseForm(id) {
+  editingExpenseId = id || null;
+  var expense = null;
+  if (id) {
+    for (var i = 0; i < expenses.length; i++) {
+      if (expenses[i].id === id) expense = expenses[i];
+    }
+  }
+  expenseDialogTitle.textContent = expense ? '修改支出' : '記一筆';
+  expenseAmount.value = expense ? String(expense.amount) : '';
+  expenseDate.value = expense ? expense.date : taipeiDay(new Date());
+  expenseNote.value = expense ? (expense.note || '') : '';
+  expenseMessage.hidden = true;
+  expenseDeleteBtn.hidden = !expense;
+  renderExpenseCategories(expense ? expense.category : (ledgerCategories[0] && ledgerCategories[0].name));
+  openDialog(expenseDialog);
+  setTimeout(function () { expenseAmount.focus(); }, 0);
+}
+
+function closeExpenseForm() {
+  closeDialog(expenseDialog);
+  editingExpenseId = null;
+}
+
+function readExpenseFields() {
+  return {
+    amount: expenseAmount.value.trim(),
+    category: expenseCategory.value.trim(),
+    date: expenseDate.value,
+    note: expenseNote.value.trim(),
+  };
+}
+
+function showExpenseMessage(text) {
+  expenseMessage.hidden = false;
+  expenseMessage.className = 'banner';
+  expenseMessage.textContent = text;
+}
+
+function queueLocalExpenseAdd(payload) {
+  var localId = genLocalId();
+  enqueueLedgerOp('addExpense', localId, payload);
+  var now = new Date().toISOString();
+  expenses.unshift({
+    id: localId,
+    amount: Number(payload.amount),
+    category: payload.category,
+    date: payload.date,
+    note: payload.note || '',
+    createdAt: now,
+    updatedAt: now,
+    _pending: true,
+  });
+  ledgerLoaded = true;
+  saveLedgerCache();
+  renderLedger();
+  setTimeout(function () { flushLedgerPendingOps(); scheduleLedgerFlush(); }, 0);
+}
+
+function applyLocalExpenseUpdate(id, payload) {
+  enqueueLedgerOp('updateExpense', id, payload);
+  expenses = expenses.map(function (row) {
+    if (row.id !== id) return row;
+    return Object.assign({}, row, payload, { amount: Number(payload.amount), _pending: true });
+  });
+  saveLedgerCache();
+  renderLedger();
+  scheduleLedgerFlush();
+}
+
+function applyLocalExpenseDelete(id) {
+  enqueueLedgerOp('deleteExpense', id, {});
+  expenses = expenses.filter(function (row) { return row.id !== id; });
+  saveLedgerCache();
+  renderLedger();
+  scheduleLedgerFlush();
+}
+
+function onSaveExpense(event) {
+  event.preventDefault();
+  var fields = readExpenseFields();
+  var parsed = Mnemosyne.parseAddExpense(fields, ledgerCategories);
+  if (!parsed.ok) {
+    showExpenseMessage('請填金額（大於 0 的整數）、分類和日期。');
+    return;
+  }
+  var payload = parsed.fields;
+  expenseSaveBtn.disabled = true;
+  var done = function () { expenseSaveBtn.disabled = false; };
+  if (!editingExpenseId) {
+    queueLocalExpenseAdd(payload);
+    done();
+    closeExpenseForm();
+    return;
+  }
+  if (String(editingExpenseId).startsWith('local-')) {
+    applyLocalExpenseUpdate(editingExpenseId, payload);
+    done();
+    closeExpenseForm();
+    return;
+  }
+  callApi('updateExpense', Object.assign({ id: editingExpenseId }, payload)).then(function (result) {
+    var saved = result.expense;
+    expenses = expenses.map(function (row) { return row.id === saved.id ? saved : row; });
+    saveLedgerCache();
+    renderLedger();
+    closeExpenseForm();
+  }).catch(function (err) {
+    if (err && err.code === 'network') {
+      applyLocalExpenseUpdate(editingExpenseId, payload);
+      closeExpenseForm();
+      return;
+    }
+    showExpenseMessage(errorMessage(err));
+  }).then(done);
+}
+
+function confirmDeleteExpense(id) {
+  openConfirmAction('要刪除這筆支出嗎？', '刪除後不會留在記帳裡。', function () {
+    if (String(id).startsWith('local-')) {
+      applyLocalExpenseDelete(id);
+      closeExpenseForm();
+      return Promise.resolve();
+    }
+    return callApi('deleteExpense', { id: id }).then(function () {
+      expenses = expenses.filter(function (row) { return row.id !== id; });
+      saveLedgerCache();
+      renderLedger();
+      closeExpenseForm();
+    }).catch(function (err) {
+      if (err && err.code === 'network') {
+        applyLocalExpenseDelete(id);
+        closeExpenseForm();
+        return;
+      }
+      throw err;
+    });
+  });
+  confirmRequiresNetwork = false;
+}
+
+function renderLedgerCategoryPanel() {
+  if (!ledgerCatPanel || !ledgerCatList) return;
+  ledgerCatPanel.hidden = !ledgerCatsOpen;
+  if (!ledgerCatsOpen) return;
+  ledgerCatList.replaceChildren();
+  ledgerCategories.forEach(function (cat) {
+    var row = document.createElement('div');
+    row.className = 'manage-item';
+    var name = document.createElement('span');
+    name.textContent = cat.name;
+    var actions = document.createElement('div');
+    actions.className = 'manage-actions';
+    var rename = document.createElement('button');
+    rename.type = 'button';
+    rename.className = 'ghost';
+    rename.textContent = '重新命名';
+    rename.addEventListener('click', function () {
+      var next = window.prompt('新的分類名稱', cat.name);
+      if (next == null) return;
+      next = String(next).trim();
+      if (!next || next === cat.name) return;
+      callApi('renameLedgerCategory', { from: cat.name, to: next }).then(function () {
+        return refreshLedger();
+      }).then(renderLedger).catch(function (err) {
+        showBanner(err);
+      });
+    });
+    var del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'ghost';
+    del.textContent = '刪除';
+    del.addEventListener('click', function () {
+      openConfirmAction('要刪除分類「' + cat.name + '」嗎？', '用這個分類的支出會改到「其他」。', function () {
+        return callApi('deleteLedgerCategory', { name: cat.name }).then(function () {
+          return refreshLedger();
+        }).then(renderLedger);
+      });
+    });
+    actions.append(rename, del);
+    row.append(name, actions);
+    ledgerCatList.appendChild(row);
+  });
+}
+
+function dialogIsOpen() {
+  return !!document.querySelector('dialog[open]');
+}
+
+function swipeBlockedTarget(target) {
+  if (!target || !target.closest) return false;
+  if (target.closest('.ledger-expense')) return false;
+  return !!target.closest('button, a, input, textarea, select, label, dialog, .card-menu, .card-actions, .bulk-toolbar, .search-sticky');
+}
+
+function bindScreenSwipe() {
+  document.addEventListener('touchstart', function (event) {
+    swipeConsumed = false;
+    if (event.touches.length !== 1) { swipeStart = null; return; }
+    if (dialogIsOpen() || selectionMode) { swipeStart = null; return; }
+    if (currentView !== 'list' && currentView !== 'ledger') { swipeStart = null; return; }
+    if (swipeBlockedTarget(event.target)) { swipeStart = null; return; }
+    swipeStart = { x: event.touches[0].clientX, y: event.touches[0].clientY, view: currentView };
+  }, { passive: true });
+  document.addEventListener('touchend', function (event) {
+    if (!swipeStart) return;
+    var touch = event.changedTouches[0];
+    var dx = touch.clientX - swipeStart.x;
+    var dy = touch.clientY - swipeStart.y;
+    var view = swipeStart.view;
+    swipeStart = null;
+    if (Math.abs(dx) < 72) return;
+    if (Math.abs(dx) < Math.abs(dy) * 1.35) return;
+    if (view === 'list' && dx < 0) {
+      swipeConsumed = true;
+      setTimeout(function () { swipeConsumed = false; }, 400);
+      location.hash = '#/ledger';
+    } else if (view === 'ledger' && dx > 0) {
+      swipeConsumed = true;
+      setTimeout(function () { swipeConsumed = false; }, 400);
+      location.hash = '#/';
+    }
+  }, { passive: true });
+  document.addEventListener('click', function (event) {
+    if (!swipeConsumed) return;
+    swipeConsumed = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+}
+
+if (toggleBookmarks) toggleBookmarks.addEventListener('click', function () { location.hash = '#/'; });
+if (toggleLedger) toggleLedger.addEventListener('click', function () { location.hash = '#/ledger'; });
+if (ledgerAddBtn) ledgerAddBtn.addEventListener('click', function () { openExpenseForm(null); });
+if (ledgerPrevMonth) ledgerPrevMonth.addEventListener('click', function () {
+  ledgerMonth = shiftMonth(ledgerMonth, -1);
+  renderLedger();
+});
+if (ledgerNextMonth) ledgerNextMonth.addEventListener('click', function () {
+  ledgerMonth = shiftMonth(ledgerMonth, 1);
+  renderLedger();
+});
+if (ledgerManageCatsBtn) ledgerManageCatsBtn.addEventListener('click', function () {
+  ledgerCatsOpen = !ledgerCatsOpen;
+  renderLedgerCategoryPanel();
+});
+if (ledgerNewCatAdd) ledgerNewCatAdd.addEventListener('click', function () {
+  var name = ledgerNewCatName ? ledgerNewCatName.value.trim() : '';
+  if (!name) return;
+  callApi('addLedgerCategory', { name: name }).then(function () {
+    if (ledgerNewCatName) ledgerNewCatName.value = '';
+    return refreshLedger();
+  }).then(renderLedger).catch(function (err) { showBanner(err); });
+});
+if (expenseForm) expenseForm.addEventListener('submit', onSaveExpense);
+if (document.getElementById('expense-close')) document.getElementById('expense-close').addEventListener('click', closeExpenseForm);
+if (document.getElementById('expense-cancel')) document.getElementById('expense-cancel').addEventListener('click', closeExpenseForm);
+if (expenseDialog) {
+  expenseDialog.addEventListener('click', function (event) {
+    if (event.target === expenseDialog) closeExpenseForm();
+  });
+}
+if (expenseDeleteBtn) {
+  expenseDeleteBtn.addEventListener('click', function () {
+    if (editingExpenseId) confirmDeleteExpense(editingExpenseId);
+  });
+}
+bindScreenSwipe();
+
 localStorage.removeItem('mnemosyne.execUrl');
 rememberShareFromLocation();
 
@@ -3266,11 +3948,15 @@ if (hasSettings()) {
     var cachedCategories = JSON.parse(localStorage.getItem('mnemosyne.categoriesCache') || 'null');
     if (Array.isArray(cachedCategories)) categories = cachedCategories;
   } catch (err) {}
+  loadLedgerCache();
 }
 
-window.addEventListener('online', function () { flushPendingOps(); });
+window.addEventListener('online', function () { flushPendingOps(); flushLedgerPendingOps(); });
 document.addEventListener('visibilitychange', function () {
-  if (document.visibilityState === 'visible') flushPendingOps();
+  if (document.visibilityState === 'visible') {
+    flushPendingOps();
+    flushLedgerPendingOps();
+  }
 });
 
 function processPendingShareIfAny() {
@@ -3297,6 +3983,10 @@ if (!hasSettings()) {
 if (hasSettings() && pendingOps.length) {
   flushPendingOps();
   scheduleFlush();
+}
+if (hasSettings() && ledgerPendingOps.length) {
+  flushLedgerPendingOps();
+  scheduleLedgerFlush();
 }
 
 window.addEventListener('pageshow', function () {
