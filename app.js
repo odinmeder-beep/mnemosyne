@@ -645,6 +645,7 @@ function errorMessage(err) {
     method_not_allowed: '請改用以 /exec 結尾的部署網址。',
     unknown_action: '後端還沒更新，這個功能暫時不能用。',
     no_gemini_key: '後端還沒設定 AI 金鑰，這個功能暫時不能用。',
+    duplicate_invoice: '這張發票已經記過了。',
   };
   if (messages[code]) return messages[code];
   if (code && /^[a-z0-9_]+$/.test(code)) return '發生問題（' + code + '）。請再試一次。';
@@ -840,6 +841,8 @@ function resetConfirmState() {
   pendingDelete = null;
   confirmAction = null;
   confirmRequiresNetwork = false;
+  pendingDuplicateSave = null;
+  if (confirmDeleteBtn) confirmDeleteBtn.textContent = '刪除';
   var hintEl = confirmBox.querySelector('.hint');
   if (hintEl) hintEl.textContent = '刪除後不會留在清單裡。';
 }
@@ -3293,6 +3296,20 @@ var expenseNote = document.getElementById('expense-note');
 var expenseMessage = document.getElementById('expense-message');
 var expenseDeleteBtn = document.getElementById('expense-delete');
 var expenseSaveBtn = document.getElementById('expense-save');
+var expenseScanBtn = document.getElementById('expense-scan');
+var expenseInvoice = document.getElementById('expense-invoice');
+var expenseInvoiceHint = document.getElementById('expense-invoice-hint');
+var scanDialog = document.getElementById('scan-dialog');
+var scanStatus = document.getElementById('scan-status');
+var scanVideo = document.getElementById('scan-video');
+var scanCanvas = document.getElementById('scan-canvas');
+var scanGalleryBtn = document.getElementById('scan-gallery');
+var scanFile = document.getElementById('scan-file');
+var scanStream = null;
+var scanTimer = null;
+var scanBusy = false;
+var scannedInvoice = null;
+var pendingDuplicateSave = null;
 
 function formatTwd(amount) {
   var n = Math.floor(Number(amount) || 0);
@@ -3328,6 +3345,7 @@ function saveLedgerCache() {
         note: row.note || '',
         createdAt: row.createdAt || '',
         updatedAt: row.updatedAt || '',
+        invoiceNumber: row.invoiceNumber || '',
       };
     })));
     localStorage.setItem(LEDGER_CATS_CACHE_KEY, JSON.stringify(ledgerCategories));
@@ -3365,6 +3383,7 @@ function applyLedgerPending(serverExpenses) {
       category: op.payload.category,
       date: op.payload.date,
       note: op.payload.note || '',
+      invoiceNumber: op.payload.invoiceNumber || '',
       createdAt: op.createdAt,
       updatedAt: op.createdAt,
       _pending: true,
@@ -3645,6 +3664,9 @@ function openExpenseForm(id) {
   expenseAmount.value = expense ? String(expense.amount) : '';
   expenseDate.value = expense ? expense.date : taipeiDay(new Date());
   expenseNote.value = expense ? (expense.note || '') : '';
+  expenseInvoice.value = expense ? (expense.invoiceNumber || '') : '';
+  scannedInvoice = null;
+  updateInvoiceHint();
   expenseMessage.hidden = true;
   expenseDeleteBtn.hidden = !expense;
   renderExpenseCategories(expense ? expense.category : (ledgerCategories[0] && ledgerCategories[0].name));
@@ -3653,8 +3675,11 @@ function openExpenseForm(id) {
 }
 
 function closeExpenseForm() {
+  stopInvoiceScan();
+  closeDialog(scanDialog);
   closeDialog(expenseDialog);
   editingExpenseId = null;
+  pendingDuplicateSave = null;
 }
 
 function readExpenseFields() {
@@ -3663,7 +3688,20 @@ function readExpenseFields() {
     category: expenseCategory.value.trim(),
     date: expenseDate.value,
     note: expenseNote.value.trim(),
+    invoiceNumber: expenseInvoice ? expenseInvoice.value.trim() : '',
   };
+}
+
+function updateInvoiceHint() {
+  if (!expenseInvoiceHint) return;
+  var number = expenseInvoice && expenseInvoice.value ? expenseInvoice.value.trim() : '';
+  if (!number) {
+    expenseInvoiceHint.hidden = true;
+    expenseInvoiceHint.textContent = '';
+    return;
+  }
+  expenseInvoiceHint.hidden = false;
+  expenseInvoiceHint.textContent = '發票號碼 ' + number;
 }
 
 function showExpenseMessage(text) {
@@ -3682,6 +3720,7 @@ function queueLocalExpenseAdd(payload) {
     category: payload.category,
     date: payload.date,
     note: payload.note || '',
+    invoiceNumber: payload.invoiceNumber || '',
     createdAt: now,
     updatedAt: now,
     _pending: true,
@@ -3711,43 +3750,78 @@ function applyLocalExpenseDelete(id) {
   scheduleLedgerFlush();
 }
 
-function onSaveExpense(event) {
-  event.preventDefault();
-  var fields = readExpenseFields();
-  var parsed = Mnemosyne.parseAddExpense(fields, ledgerCategories);
-  if (!parsed.ok) {
-    showExpenseMessage('請填金額（大於 0 的整數）、分類和日期。');
-    return;
-  }
-  var payload = parsed.fields;
+function findLocalDuplicateInvoice(invoiceNumber, exceptId) {
+  return Mnemosyne.findDuplicateInvoice(expenses, invoiceNumber, exceptId || '');
+}
+
+function saveExpensePayload(payload, allowDuplicate) {
+  var body = Object.assign({}, payload);
+  if (allowDuplicate) body.allowDuplicateInvoice = true;
   expenseSaveBtn.disabled = true;
   var done = function () { expenseSaveBtn.disabled = false; };
   if (!editingExpenseId) {
-    queueLocalExpenseAdd(payload);
+    queueLocalExpenseAdd(body);
     done();
     closeExpenseForm();
     return;
   }
   if (String(editingExpenseId).startsWith('local-')) {
-    applyLocalExpenseUpdate(editingExpenseId, payload);
+    applyLocalExpenseUpdate(editingExpenseId, body);
     done();
     closeExpenseForm();
     return;
   }
-  callApi('updateExpense', Object.assign({ id: editingExpenseId }, payload)).then(function (result) {
+  callApi('updateExpense', Object.assign({ id: editingExpenseId }, body)).then(function (result) {
     var saved = result.expense;
     expenses = expenses.map(function (row) { return row.id === saved.id ? saved : row; });
     saveLedgerCache();
     renderLedger();
     closeExpenseForm();
   }).catch(function (err) {
+    if (err && err.code === 'duplicate_invoice' && !allowDuplicate) {
+      askDuplicateInvoice(payload);
+      return;
+    }
     if (err && err.code === 'network') {
-      applyLocalExpenseUpdate(editingExpenseId, payload);
+      applyLocalExpenseUpdate(editingExpenseId, body);
       closeExpenseForm();
       return;
     }
     showExpenseMessage(errorMessage(err));
   }).then(done);
+}
+
+function askDuplicateInvoice(payload) {
+  pendingDuplicateSave = payload;
+  confirmDeleteBtn.textContent = '仍要儲存';
+  openConfirmAction(
+    '這張發票已經記過了，仍要儲存嗎？',
+    '同一張發票號碼已經在記帳裡。',
+    function () {
+      var next = pendingDuplicateSave;
+      pendingDuplicateSave = null;
+      confirmDeleteBtn.textContent = '刪除';
+      if (next) saveExpensePayload(next, true);
+      return Promise.resolve();
+    }
+  );
+  confirmRequiresNetwork = false;
+}
+
+function onSaveExpense(event) {
+  event.preventDefault();
+  var fields = readExpenseFields();
+  var parsed = Mnemosyne.parseAddExpense(fields, ledgerCategories);
+  if (!parsed.ok) {
+    showExpenseMessage('請填金額（大於 0 的整數）、分類和日期。發票號碼若有填，要像 AB12345678。');
+    return;
+  }
+  var payload = parsed.fields;
+  if (payload.invoiceNumber && findLocalDuplicateInvoice(payload.invoiceNumber, editingExpenseId)) {
+    askDuplicateInvoice(payload);
+    return;
+  }
+  saveExpensePayload(payload, false);
 }
 
 function confirmDeleteExpense(id) {
@@ -3900,6 +3974,197 @@ if (expenseDeleteBtn) {
     if (editingExpenseId) confirmDeleteExpense(editingExpenseId);
   });
 }
+
+function fillExpenseFromInvoice(parsed) {
+  if (!parsed || !parsed.ok) return;
+  if (parsed.totalAmount) expenseAmount.value = String(parsed.totalAmount);
+  if (parsed.date) expenseDate.value = parsed.date;
+  if (parsed.note) expenseNote.value = parsed.note;
+  if (expenseInvoice) expenseInvoice.value = parsed.invoiceNumber || '';
+  updateInvoiceHint();
+  var category = Mnemosyne.guessLedgerCategory(parsed.items || [], ledgerCategories);
+  renderExpenseCategories(category);
+}
+
+function stopInvoiceScan() {
+  scanBusy = false;
+  if (scanTimer) {
+    clearTimeout(scanTimer);
+    scanTimer = null;
+  }
+  if (scanStream) {
+    scanStream.getTracks().forEach(function (track) { track.stop(); });
+    scanStream = null;
+  }
+  if (scanVideo) scanVideo.srcObject = null;
+}
+
+function closeScanDialog() {
+  stopInvoiceScan();
+  closeDialog(scanDialog);
+}
+
+function setScanStatus(text) {
+  if (scanStatus) scanStatus.textContent = text;
+}
+
+function decodeQrFromImageData(imageData) {
+  var jobs = [];
+  if (window.BarcodeDetector) {
+    jobs.push(Promise.resolve().then(function () {
+      var detector = new BarcodeDetector({ formats: ['qr_code'] });
+      return detector.detect(imageData).then(function (codes) {
+        if (codes && codes[0] && codes[0].rawValue) return { text: codes[0].rawValue, bytes: null };
+        return null;
+      }).catch(function () { return null; });
+    }));
+  }
+  return Promise.all(jobs).then(function (found) {
+    if (found[0]) return found[0];
+    if (typeof jsQR !== 'function') return null;
+    var result = jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' });
+    if (!result || !result.data) return null;
+    return { text: result.data, bytes: result.binaryData || null };
+  });
+}
+
+function handleScannedQr(decoded) {
+  if (!decoded || !decoded.text) return false;
+  var text = String(decoded.text);
+  if (text.indexOf('**') === 0) {
+    if (!scannedInvoice) {
+      setScanStatus('請先掃發票左邊的 QR Code。');
+      return false;
+    }
+    var merged = Mnemosyne.applyEInvoiceRightQr(scannedInvoice, text, decoded.bytes);
+    if (!merged.ok) {
+      setScanStatus('右邊的 QR Code 讀不到，可以再試一次。');
+      return false;
+    }
+    scannedInvoice = merged;
+    fillExpenseFromInvoice(merged);
+    if (merged.needsRightQr) {
+      setScanStatus('已補上部分品項。若還有右邊的 QR，請繼續掃。');
+      return true;
+    }
+    setScanStatus('已填入發票資料，請確認後再儲存。');
+    closeScanDialog();
+    return true;
+  }
+  var parsed = Mnemosyne.parseEInvoiceLeftQr(text, decoded.bytes);
+  if (!parsed.ok) {
+    setScanStatus(parsed.error === 'right_qr' ? '請先掃發票左邊的 QR Code。' : '這不是電子發票的 QR Code。');
+    return false;
+  }
+  scannedInvoice = parsed;
+  fillExpenseFromInvoice(parsed);
+  if (parsed.needsRightQr) {
+    setScanStatus('已填入金額和日期。請再掃右邊的 QR Code，補上其餘品項。');
+    return true;
+  }
+  setScanStatus('已填入發票資料，請確認後再儲存。');
+  closeScanDialog();
+  return true;
+}
+
+function scanVideoFrame() {
+  if (!scanVideo || !scanCanvas || scanVideo.readyState < 2) return Promise.resolve(null);
+  var width = scanVideo.videoWidth;
+  var height = scanVideo.videoHeight;
+  if (!width || !height) return Promise.resolve(null);
+  scanCanvas.width = width;
+  scanCanvas.height = height;
+  var ctx = scanCanvas.getContext('2d');
+  ctx.drawImage(scanVideo, 0, 0, width, height);
+  return decodeQrFromImageData(ctx.getImageData(0, 0, width, height));
+}
+
+function loopInvoiceScan() {
+  if (!scanDialog || !scanDialog.open) return;
+  if (scanBusy) {
+    scanTimer = setTimeout(loopInvoiceScan, 280);
+    return;
+  }
+  scanBusy = true;
+  scanVideoFrame().then(function (decoded) {
+    if (decoded) handleScannedQr(decoded);
+  }).catch(function () {}).then(function () {
+    scanBusy = false;
+    if (scanDialog && scanDialog.open) scanTimer = setTimeout(loopInvoiceScan, 280);
+  });
+}
+
+function startInvoiceCamera() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setScanStatus('這台裝置不能開相機，請改從相簿選照片。');
+    return;
+  }
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false }).then(function (stream) {
+    scanStream = stream;
+    scanVideo.srcObject = stream;
+    return scanVideo.play();
+  }).then(function () {
+    loopInvoiceScan();
+  }).catch(function () {
+    setScanStatus('無法開啟相機，請改從相簿選照片。');
+  });
+}
+
+function openInvoiceScan() {
+  scannedInvoice = scannedInvoice && expenseInvoice && expenseInvoice.value ? scannedInvoice : null;
+  setScanStatus('請對準發票左邊的 QR Code。');
+  openDialog(scanDialog);
+  startInvoiceCamera();
+}
+
+function decodeQrFromFile(file) {
+  return new Promise(function (resolve, reject) {
+    var url = URL.createObjectURL(file);
+    var image = new Image();
+    image.onload = function () {
+      scanCanvas.width = image.naturalWidth || image.width;
+      scanCanvas.height = image.naturalHeight || image.height;
+      var ctx = scanCanvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      URL.revokeObjectURL(url);
+      decodeQrFromImageData(ctx.getImageData(0, 0, scanCanvas.width, scanCanvas.height)).then(resolve, reject);
+    };
+    image.onerror = function () {
+      URL.revokeObjectURL(url);
+      reject(new Error('bad_image'));
+    };
+    image.src = url;
+  });
+}
+
+if (expenseScanBtn) expenseScanBtn.addEventListener('click', openInvoiceScan);
+if (document.getElementById('scan-close')) document.getElementById('scan-close').addEventListener('click', closeScanDialog);
+if (document.getElementById('scan-cancel')) document.getElementById('scan-cancel').addEventListener('click', closeScanDialog);
+if (scanDialog) {
+  scanDialog.addEventListener('close', stopInvoiceScan);
+  scanDialog.addEventListener('click', function (event) {
+    if (event.target === scanDialog) closeScanDialog();
+  });
+}
+if (scanGalleryBtn && scanFile) {
+  scanGalleryBtn.addEventListener('click', function () { scanFile.click(); });
+  scanFile.addEventListener('change', function () {
+    var file = scanFile.files && scanFile.files[0];
+    scanFile.value = '';
+    if (!file) return;
+    setScanStatus('正在讀取照片…');
+    decodeQrFromFile(file).then(function (decoded) {
+      if (!decoded) {
+        setScanStatus('照片裡找不到 QR Code。');
+        return;
+      }
+      handleScannedQr(decoded);
+    }).catch(function () {
+      setScanStatus('照片讀取失敗，請再試一次。');
+    });
+  });
+}
+
 bindScreenSwipe();
 
 localStorage.removeItem('mnemosyne.execUrl');

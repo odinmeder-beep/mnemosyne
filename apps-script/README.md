@@ -183,7 +183,7 @@ AI 分好分類時，會在該則加上標籤「AI自動分類」（已有就不
 
 記帳資料放在同一份試算表，和收藏分開。第一次用到記帳時，會自動建立 `記帳` 和 `記帳分類` 兩個分頁；也可以再執行一次 `setup`。原本的 `items`、`categories` 不會被改。
 
-`記帳` 第一列是：`id`、`amount`、`category`、`date`、`note`、`createdAt`、`updatedAt`。金額是新台幣整數。日期是 `YYYY-MM-DD`（台北）。
+`記帳` 第一列是：`id`、`amount`、`category`、`date`、`note`、`createdAt`、`updatedAt`、`invoiceNumber`。金額是新台幣整數。日期是 `YYYY-MM-DD`（台北）。舊資料沒有發票號碼也可以。若分頁已經存在，第一次用到記帳時會在最右邊補上 `invoiceNumber`，原本的列不會被改掉。
 
 `記帳分類` 第一列是：`name`、`createdAt`。分頁是空的時候，會先放入：餐飲、交通、購物、育兒、娛樂、其他。
 
@@ -195,8 +195,10 @@ AI 分好分類時，會在該則加上標籤「AI自動分類」（已有就不
 | action | 額外欄位 | 成功時 |
 | --- | --- | --- |
 | `listLedger` | 無 | `{ "ok": true, "expenses": [ ... ], "categories": [ ... ] }`，新的在前 |
-| `addExpense` | `amount`、`category`、`date`，可加 `note` | `{ "ok": true, "expense": { ... } }` |
+| `addExpense` | `amount`、`category`、`date`，可加 `note`、`invoiceNumber` | `{ "ok": true, "expense": { ... } }` |
 | `updateExpense` | `id`，加上要改的欄位 | `{ "ok": true, "expense": { ... } }` |
+
+`invoiceNumber` 若有填，必須是 2 個英文字母加 8 位數字。同一張發票已經記過時，會回 `duplicate_invoice`；若仍要存，再送一次並帶 `"allowDuplicateInvoice": true`。
 | `deleteExpense` | `id` | `{ "ok": true, "id": "..." }` |
 | `addLedgerCategory` | `name` | `{ "ok": true, "category": { ... } }` |
 | `renameLedgerCategory` | `from`、`to` | `{ "ok": true, "changed": 1, "category": { ... } }` |

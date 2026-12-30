@@ -1,9 +1,10 @@
-var CACHE = 'mnemosyne-shell-v44';
+var CACHE = 'mnemosyne-shell-v45';
 var SHELL = [
   './index.html',
   './styles.css',
   './app.js',
   './apps-script/logic.js',
+  './vendor/jsQR.js',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -41,7 +42,7 @@ function scopeBase() {
 function shellPath(pathname) {
   var base = scopeBase();
   if (pathname === base || pathname === base + 'index.html') return true;
-  var files = ['styles.css', 'app.js', 'manifest.json', 'icons/icon-192.png', 'icons/icon-512.png'];
+  var files = ['styles.css', 'app.js', 'apps-script/logic.js', 'vendor/jsQR.js', 'manifest.json', 'icons/icon-192.png', 'icons/icon-512.png'];
   for (var i = 0; i < files.length; i++) {
     if (pathname === base + files[i]) return true;
   }
