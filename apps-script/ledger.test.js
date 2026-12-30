@@ -193,6 +193,74 @@ test('ledger writes reject a bad amount and a missing key does not touch sheets'
   assert.equal(bookmarks.ok, true);
 });
 
+test('invoice number is stored, validated, and duplicate invoices warn unless confirmed', () => {
+  const rt = makeRuntime({ items: [item('keep')] });
+  const first = post(rt, {
+    key: TEST_KEY,
+    action: 'addExpense',
+    amount: 190,
+    category: '餐飲',
+    date: '2026-12-30',
+    note: '御飯糰×2、拿鐵',
+    invoiceNumber: 'XY98765432',
+  });
+  assert.equal(first.ok, true);
+  assert.equal(first.expense.invoiceNumber, 'XY98765432');
+  const bad = post(rt, {
+    key: TEST_KEY,
+    action: 'addExpense',
+    amount: 10,
+    category: '餐飲',
+    date: '2026-12-30',
+    invoiceNumber: 'BAD',
+  });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error, 'bad_request');
+  const dup = post(rt, {
+    key: TEST_KEY,
+    action: 'addExpense',
+    amount: 190,
+    category: '餐飲',
+    date: '2026-12-30',
+    invoiceNumber: 'xy98765432',
+  });
+  assert.equal(dup.ok, false);
+  assert.equal(dup.error, 'duplicate_invoice');
+  const allowed = post(rt, {
+    key: TEST_KEY,
+    action: 'addExpense',
+    amount: 190,
+    category: '餐飲',
+    date: '2026-12-30',
+    invoiceNumber: 'XY98765432',
+    allowDuplicateInvoice: true,
+  });
+  assert.equal(allowed.ok, true);
+  const listed = post(rt, { key: TEST_KEY, action: 'listLedger' });
+  assert.equal(listed.expenses.filter((row) => row.invoiceNumber === 'XY98765432').length, 2);
+  const bookmarks = post(rt, { key: TEST_KEY, action: 'list' });
+  assert.equal(bookmarks.items[0].id, 'keep');
+});
+
+test('existing ledger rows without an invoice number still load after the new column is added', () => {
+  const rt = makeRuntime({
+    items: [item('keep')],
+    ledger: [
+      ['id', 'amount', 'category', 'date', 'note', 'createdAt', 'updatedAt'],
+      ['old-1', '80', '餐飲', '2026-12-01', '舊帳', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z'],
+    ],
+    ledgerCategories: [['name', 'createdAt'], ['餐飲', '2026-01-01T00:00:00.000Z']],
+  });
+  const listed = post(rt, { key: TEST_KEY, action: 'listLedger' });
+  assert.equal(listed.ok, true);
+  assert.equal(listed.expenses.length, 1);
+  assert.equal(listed.expenses[0].id, 'old-1');
+  assert.equal(listed.expenses[0].amount, 80);
+  assert.equal(listed.expenses[0].invoiceNumber, '');
+  assert.equal(rt.sheets['記帳'].values[0][7], 'invoiceNumber');
+  assert.equal(rt.sheets['記帳'].values[1][1], '80');
+});
+
 test('setup creates ledger sheets without changing existing bookmark rows', () => {
   const rt = makeRuntime({ items: [item('keep')] });
   const before = JSON.stringify(rt.sheets.items.values);

@@ -813,7 +813,7 @@ test('parseAddExpense requires amount, date and a known category', () => {
   const cats = [{ name: '餐飲' }, { name: '交通' }];
   const ok = logic.parseAddExpense({ amount: '150', category: '餐飲', date: '2026-12-30', note: ' 午餐 ' }, cats);
   assert.equal(ok.ok, true);
-  assert.deepEqual(ok.fields, { amount: 150, category: '餐飲', date: '2026-12-30', note: '午餐' });
+  assert.deepEqual(ok.fields, { amount: 150, category: '餐飲', date: '2026-12-30', note: '午餐', invoiceNumber: '' });
   assert.equal(logic.parseAddExpense({ amount: 0, category: '餐飲', date: '2026-12-30' }, cats).ok, false);
   assert.equal(logic.parseAddExpense({ amount: 10, category: '娛樂', date: '2026-12-30' }, cats).ok, false);
   assert.equal(logic.parseAddExpense({ amount: 10, category: '餐飲', date: '明天' }, cats).ok, false);
@@ -874,4 +874,96 @@ test('renaming or deleting a ledger category updates expense rows', () => {
   const moved = logic.reassignDeletedLedgerCategory(rows, '通勤', '其他', LATER);
   assert.equal(moved.changed, 1);
   assert.equal(rows[0][2], '其他');
+});
+
+const LEFT_UTF8 = 'AB112233441020523999900000144000001540000000001234567ydXZt4LAN1UHN/j1juVcRA==:**********:3:3:1:乾電池:1:105:';
+const RIGHT_UTF8 = '**口罩:1:210:牛奶:1:25';
+const LEFT_BASE64 = 'AB112233441020523999900000144000001540000000001234567ydXZt4LAN1UHN/j1juVcRA==:**********:3:3:2:5Lm+6Zu75rGg';
+const RIGHT_BASE64 = '**OjE6MTA1OuWPo+e9qToxOjIxMDrniZvlpbY6MToyNQ==';
+const LEFT_MODERN = 'XY9876543211512304321000000B4000000BE0000000012345678AAAAAAAAAAAAAAAAAAAAAA==:**********:2:3:1:御飯糰:2:35:';
+const RIGHT_MODERN = '**拿鐵:1:55';
+
+test('parseInvoiceNumber accepts the 10-character invoice format and blank values', () => {
+  assert.deepEqual(logic.parseInvoiceNumber('ab11223344'), { ok: true, value: 'AB11223344' });
+  assert.deepEqual(logic.parseInvoiceNumber(''), { ok: true, value: '' });
+  assert.equal(logic.parseInvoiceNumber('AB1122334').ok, false);
+  assert.equal(logic.parseInvoiceNumber('1234567890').ok, false);
+});
+
+test('official UTF-8 left and right QR codes fill amount, ROC date and items', () => {
+  const left = logic.parseEInvoiceLeftQr(LEFT_UTF8);
+  assert.equal(left.ok, true);
+  assert.equal(left.invoiceNumber, 'AB11223344');
+  assert.equal(left.date, '2013-05-23');
+  assert.equal(left.totalAmount, 340);
+  assert.equal(left.salesAmount, 324);
+  assert.equal(left.needsRightQr, true);
+  assert.deepEqual(left.items.map((item) => item.name), ['乾電池']);
+  const full = logic.applyEInvoiceRightQr(left, RIGHT_UTF8);
+  assert.equal(full.ok, true);
+  assert.equal(full.needsRightQr, false);
+  assert.deepEqual(full.items.map((item) => item.name), ['乾電池', '口罩', '牛奶']);
+  assert.equal(logic.formatEInvoiceNote(full.items), '乾電池、口罩、牛奶');
+});
+
+test('official Base64 left and right QR codes decode item names', () => {
+  const left = logic.parseEInvoiceLeftQr(LEFT_BASE64);
+  assert.equal(left.ok, true);
+  assert.equal(left.totalAmount, 340);
+  const full = logic.applyEInvoiceRightQr(left, RIGHT_BASE64);
+  assert.equal(full.itemsDecoded, true);
+  assert.deepEqual(full.items.map((item) => item.name), ['乾電池', '口罩', '牛奶']);
+});
+
+test('Big5 item bytes decode when the scanner keeps the original bytes', () => {
+  const header = 'AB112233441020523999900000144000001540000000001234567ydXZt4LAN1UHN/j1juVcRA==:**********:1:1:0:';
+  const name = Buffer.from([0xb0, 0xae, 0xb9, 0x71, 0xa6, 0xc0]);
+  const item = Buffer.concat([name, Buffer.from(':1:105:', 'ascii')]);
+  const bytes = Buffer.concat([Buffer.from(header, 'ascii'), item]);
+  const parsed = logic.parseEInvoiceLeftQr(header + '乾電池:1:105:', Array.from(bytes));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.totalAmount, 340);
+  assert.equal(parsed.date, '2013-05-23');
+  assert.equal(parsed.items[0].name, '乾電池');
+});
+
+test('modern invoice QR fills amount, Taipei date, note and guessed category', () => {
+  const left = logic.parseEInvoiceLeftQr(LEFT_MODERN);
+  assert.equal(left.ok, true);
+  assert.equal(left.invoiceNumber, 'XY98765432');
+  assert.equal(left.date, '2026-12-30');
+  assert.equal(left.totalAmount, 190);
+  const full = logic.applyEInvoiceRightQr(left, RIGHT_MODERN);
+  assert.equal(full.note, '御飯糰×2、拿鐵');
+  const cats = logic.DEFAULT_LEDGER_CATEGORIES.map((name) => ({ name }));
+  assert.equal(logic.guessLedgerCategory(full.items, cats), '餐飲');
+  assert.equal(logic.guessLedgerCategory(['汽油'], cats), '交通');
+  assert.equal(logic.guessLedgerCategory(['尿布'], cats), '育兒');
+  assert.equal(logic.guessLedgerCategory(['神秘商品'], cats), '其他');
+  assert.equal(logic.guessLedgerCategory(['拿鐵'], [{ name: '其他' }]), '其他');
+});
+
+test('undecodable items still keep amount and date', () => {
+  const broken = 'AB112233441020523999900000144000001540000000001234567ydXZt4LAN1UHN/j1juVcRA==:**********:1:1:2:@@@not-base64@@@';
+  const parsed = logic.parseEInvoiceLeftQr(broken);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.totalAmount, 340);
+  assert.equal(parsed.date, '2013-05-23');
+  assert.equal(parsed.items.length, 0);
+});
+
+test('rowToExpense reads older rows that have no invoice number', () => {
+  const expense = logic.rowToExpense(['id-1', '80', '餐飲', '2026-12-30', '午餐', NOW, NOW]);
+  assert.equal(expense.invoiceNumber, '');
+  assert.equal(expense.amount, 80);
+  const withInvoice = logic.buildNewExpense({
+    amount: 80,
+    category: '餐飲',
+    date: '2026-12-30',
+    note: '',
+    invoiceNumber: 'AB11223344',
+  }, NOW, 'id-2');
+  assert.equal(logic.expenseToRow(withInvoice)[7], 'AB11223344');
+  assert.equal(logic.findDuplicateInvoice([withInvoice], 'ab11223344', '').id, 'id-2');
+  assert.equal(logic.findDuplicateInvoice([withInvoice], 'AB11223344', 'id-2'), null);
 });

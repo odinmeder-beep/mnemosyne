@@ -308,6 +308,9 @@
       <div class="modal-body">
         <label for="expense-amount">金額（元）</label>
         <input id="expense-amount" name="amount" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="next" required>
+        <button type="button" id="expense-scan" class="ghost expense-scan">掃發票</button>
+        <p id="expense-invoice-hint" class="hint field-note" hidden></p>
+        <input id="expense-invoice" name="invoiceNumber" type="hidden">
         <p class="hint filter-label" id="expense-category-label">分類</p>
         <div id="expense-category-list" class="chips" role="group" aria-labelledby="expense-category-label"></div>
         <input id="expense-category" name="category" type="hidden">
@@ -323,6 +326,25 @@
         <button type="submit" id="expense-save">儲存</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="scan-dialog" class="modal" closedby="any" aria-labelledby="scan-dialog-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="scan-dialog-title">掃發票</h2>
+        <button type="button" id="scan-close" class="ghost icon-close" aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="scan-status" class="hint" role="status">請對準發票左邊的 QR Code。</p>
+        <video id="scan-video" class="scan-video" playsinline muted autoplay></video>
+        <canvas id="scan-canvas" hidden></canvas>
+        <div class="form-actions">
+          <button type="button" id="scan-gallery" class="ghost">從相簿選照片</button>
+          <button type="button" id="scan-cancel" class="ghost">取消</button>
+        </div>
+        <input id="scan-file" type="file" accept="image/*" hidden>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="confirm" class="confirm" closedby="any" aria-labelledby="confirm-text">
@@ -374,6 +396,7 @@
   </dialog>
 
   <script src="./apps-script/logic.js"></script>
+  <script src="./vendor/jsQR.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

@@ -1362,6 +1362,7 @@ var Mnemosyne = (function () {
     'note',
     'createdAt',
     'updatedAt',
+    'invoiceNumber',
   ]);
 
   var LEDGER_CATEGORY_HEADERS = Object.freeze(['name', 'createdAt']);
@@ -1474,6 +1475,8 @@ var Mnemosyne = (function () {
     }
     var note = parseLedgerNote(input.note);
     if (!note.ok) return { ok: false, error: 'bad_request' };
+    var invoice = parseInvoiceNumber(input.invoiceNumber);
+    if (!invoice.ok) return { ok: false, error: 'bad_request' };
     return {
       ok: true,
       fields: {
@@ -1481,6 +1484,7 @@ var Mnemosyne = (function () {
         category: category.value,
         date: date.value,
         note: note.value,
+        invoiceNumber: invoice.value,
       },
     };
   }
@@ -1494,6 +1498,7 @@ var Mnemosyne = (function () {
       note: fields.note || '',
       createdAt: nowIso,
       updatedAt: nowIso,
+      invoiceNumber: fields.invoiceNumber || '',
     };
   }
 
@@ -1506,6 +1511,7 @@ var Mnemosyne = (function () {
       note: expense.note == null ? '' : String(expense.note),
       createdAt: expense.createdAt == null ? '' : String(expense.createdAt),
       updatedAt: expense.updatedAt == null ? '' : String(expense.updatedAt),
+      invoiceNumber: expense.invoiceNumber == null ? '' : String(expense.invoiceNumber),
     };
   }
 
@@ -1542,6 +1548,12 @@ var Mnemosyne = (function () {
       next.note = note.value;
       any = true;
     }
+    if (Object.prototype.hasOwnProperty.call(patch, 'invoiceNumber') && patch.invoiceNumber != null) {
+      var invoice = parseInvoiceNumber(patch.invoiceNumber);
+      if (!invoice.ok) return { ok: false, error: 'bad_request' };
+      next.invoiceNumber = invoice.value;
+      any = true;
+    }
     if (!any) return { ok: false, error: 'bad_request' };
     next.updatedAt = nowIso;
     return { ok: true, expense: next };
@@ -1558,6 +1570,7 @@ var Mnemosyne = (function () {
       note: cellToString(source[4]),
       createdAt: cellToString(source[5]),
       updatedAt: cellToString(source[6]),
+      invoiceNumber: cellToString(source[7]),
     };
   }
 
@@ -1733,6 +1746,340 @@ var Mnemosyne = (function () {
     return { ok: true, changed: changed };
   }
 
+  function parseInvoiceNumber(value) {
+    if (value == null || value === '') return { ok: true, value: '' };
+    if (typeof value !== 'string' && typeof value !== 'number') return { ok: false, value: '' };
+    var text = String(value).trim().toUpperCase();
+    if (!text) return { ok: true, value: '' };
+    if (!/^[A-Z]{2}\d{8}$/.test(text)) return { ok: false, value: '' };
+    return { ok: true, value: text };
+  }
+
+  function findDuplicateInvoice(expenses, invoiceNumber, exceptId) {
+    var wanted = parseInvoiceNumber(invoiceNumber);
+    if (!wanted.ok || !wanted.value) return null;
+    var skip = exceptId == null ? '' : String(exceptId);
+    var list = expenses || [];
+    for (var i = 0; i < list.length; i++) {
+      var row = list[i];
+      if (!row) continue;
+      if (skip && String(row.id) === skip) continue;
+      var current = parseInvoiceNumber(row.invoiceNumber);
+      if (current.ok && current.value === wanted.value) return row;
+    }
+    return null;
+  }
+
+  function parseHexAmount(hex) {
+    var text = String(hex || '').trim();
+    if (!/^[0-9A-Fa-f]{8}$/.test(text)) return null;
+    var n = parseInt(text, 16);
+    if (!isFinite(n) || n < 0) return null;
+    return n;
+  }
+
+  function rocDateToIso(roc) {
+    var text = String(roc || '').trim();
+    if (!/^\d{7}$/.test(text)) return '';
+    var year = Number(text.slice(0, 3)) + 1911;
+    var month = text.slice(3, 5);
+    var day = text.slice(5, 7);
+    var parsed = parseLedgerDate(year + '-' + month + '-' + day);
+    return parsed.ok ? parsed.value : '';
+  }
+
+  function bytesFromBinary(bytes) {
+    if (!bytes) return null;
+    if (typeof Uint8Array !== 'undefined' && bytes instanceof Uint8Array) return bytes;
+    if (Array.isArray(bytes)) {
+      var out = [];
+      for (var i = 0; i < bytes.length; i++) out.push(bytes[i] & 255);
+      return out;
+    }
+    return null;
+  }
+
+  function decodeBytes(bytes, encoding) {
+    var data = bytesFromBinary(bytes);
+    if (!data || typeof TextDecoder === 'undefined') return '';
+    try {
+      return new TextDecoder(encoding).decode(data instanceof Uint8Array ? data : Uint8Array.from(data));
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function latin1BytesFromString(text) {
+    var out = [];
+    var source = String(text || '');
+    for (var i = 0; i < source.length; i++) {
+      var code = source.charCodeAt(i);
+      if (code > 255) return null;
+      out.push(code);
+    }
+    return out;
+  }
+
+  function looksLikeItemText(text) {
+    var value = String(text || '');
+    if (!value) return false;
+    if (/[\u4e00-\u9fff]/.test(value)) return true;
+    return /:[0-9.]+:[0-9.]+/.test(value);
+  }
+
+  function decodeBase64ToBytes(text) {
+    var raw = String(text || '').replace(/\s+/g, '');
+    if (!raw) return null;
+    try {
+      if (typeof Buffer !== 'undefined') {
+        var buf = Buffer.from(raw, 'base64');
+        var arr = [];
+        for (var i = 0; i < buf.length; i++) arr.push(buf[i]);
+        return arr;
+      }
+    } catch (err) {}
+    try {
+      if (typeof atob === 'function') {
+        var bin = atob(raw);
+        var bytes = [];
+        for (var j = 0; j < bin.length; j++) bytes.push(bin.charCodeAt(j) & 255);
+        return bytes;
+      }
+    } catch (err2) {}
+    return null;
+  }
+
+  function decodeInvoiceItemText(encoding, text, bytes) {
+    var flag = String(encoding || '');
+    var payload = String(text || '');
+    if (flag === '2') {
+      var decodedBytes = decodeBase64ToBytes(payload);
+      if (!decodedBytes) return { ok: false, text: '' };
+      var utf8 = decodeBytes(decodedBytes, 'utf-8');
+      if (looksLikeItemText(utf8) || utf8) return { ok: true, text: utf8 };
+      var big5 = decodeBytes(decodedBytes, 'big5');
+      if (big5) return { ok: true, text: big5 };
+      return { ok: false, text: '' };
+    }
+    if (flag === '0') {
+      if (bytes) {
+        var fromBytes = decodeBytes(bytes, 'big5');
+        if (fromBytes) return { ok: true, text: fromBytes };
+      }
+      if (looksLikeItemText(payload) && /[\u4e00-\u9fff]/.test(payload)) return { ok: true, text: payload };
+      var latin1 = latin1BytesFromString(payload);
+      if (latin1) {
+        var recovered = decodeBytes(latin1, 'big5');
+        if (recovered) return { ok: true, text: recovered };
+      }
+      if (looksLikeItemText(payload)) return { ok: true, text: payload };
+      return { ok: false, text: '' };
+    }
+    if (bytes && flag === '1') {
+      var utf = decodeBytes(bytes, 'utf-8');
+      if (utf) return { ok: true, text: utf };
+    }
+    if (payload) return { ok: true, text: payload };
+    return { ok: true, text: '' };
+  }
+
+  function parseItemTriples(text) {
+    var parts = String(text || '').split(':');
+    var items = [];
+    for (var i = 0; i + 2 < parts.length; i += 3) {
+      var name = String(parts[i] || '').trim();
+      if (!name) continue;
+      items.push({
+        name: name,
+        quantity: String(parts[i + 1] || '').trim(),
+        unitPrice: String(parts[i + 2] || '').trim(),
+      });
+    }
+    return items;
+  }
+
+  function formatEInvoiceNote(items) {
+    var list = items || [];
+    var bits = [];
+    for (var i = 0; i < list.length; i++) {
+      var name = list[i] && list[i].name ? String(list[i].name).trim() : '';
+      if (!name) continue;
+      var qty = String(list[i].quantity || '').trim();
+      if (qty && qty !== '1' && qty !== '1.0') bits.push(name + '×' + qty.replace(/\.0+$/, ''));
+      else bits.push(name);
+    }
+    var note = bits.join('、');
+    if (note.length > MAX_LEDGER_NOTE) note = note.slice(0, MAX_LEDGER_NOTE);
+    return note;
+  }
+
+  var LEDGER_CATEGORY_RULES = [
+    { category: '餐飲', words: ['便當', '飯糰', '御飯糰', '飯', '麵', '咖啡', '拿鐵', '飲料', '茶', '奶茶', '早餐', '午餐', '晚餐', '小吃', '漢堡', '水餃'] },
+    { category: '交通', words: ['汽油', '加油', '停車', '捷運', '高鐵', '台鐵', '火車', '計程車', '客運', '悠遊卡'] },
+    { category: '育兒', words: ['尿布', '奶粉', '奶瓶', '濕紙巾'] },
+    { category: '娛樂', words: ['電影', '遊戲', '門票', '展覽'] },
+    { category: '購物', words: ['洗衣', '清潔', '電池', '乾電池', '口罩', '牛奶', '衛生紙'] },
+  ];
+
+  function guessLedgerCategory(itemNames, categories) {
+    var names = [];
+    var source = itemNames || [];
+    for (var i = 0; i < source.length; i++) {
+      var name = typeof source[i] === 'string' ? source[i] : (source[i] && source[i].name);
+      if (name) names.push(String(name));
+    }
+    var text = names.join(' ');
+    var available = {};
+    var cats = categories || [];
+    for (var c = 0; c < cats.length; c++) {
+      var catName = cats[c] && cats[c].name != null ? String(cats[c].name).trim() : String(cats[c] || '').trim();
+      if (catName) available[catName] = true;
+    }
+    for (var r = 0; r < LEDGER_CATEGORY_RULES.length; r++) {
+      var rule = LEDGER_CATEGORY_RULES[r];
+      if (cats.length && !available[rule.category]) continue;
+      for (var w = 0; w < rule.words.length; w++) {
+        if (text.indexOf(rule.words[w]) !== -1) return rule.category;
+      }
+    }
+    if (!cats.length || available['其他']) return '其他';
+    return cats[0] && cats[0].name ? String(cats[0].name) : '其他';
+  }
+
+  function splitLeftQr(text) {
+    var raw = String(text || '');
+    if (raw.length < 77) return null;
+    return {
+      invoiceNumber: raw.slice(0, 10),
+      rocDate: raw.slice(10, 17),
+      randomCode: raw.slice(17, 21),
+      salesHex: raw.slice(21, 29),
+      totalHex: raw.slice(29, 37),
+      buyerId: raw.slice(37, 45),
+      sellerId: raw.slice(45, 53),
+      encryption: raw.slice(53, 77),
+      rest: raw.slice(77),
+    };
+  }
+
+  function parseLeftRest(rest) {
+    var text = String(rest || '');
+    if (text.charAt(0) === ':') text = text.slice(1);
+    var parts = text.split(':');
+    return {
+      custom: parts[0] || '',
+      recordedCount: parts[1] || '',
+      totalCount: parts[2] || '',
+      encoding: parts[3] || '',
+      itemText: parts.slice(4).join(':'),
+    };
+  }
+
+  function finishEInvoiceParse(base) {
+    var decoded = decodeInvoiceItemText(base.encoding, base.itemPayload, base.itemBytes);
+    var items = decoded.ok ? parseItemTriples(decoded.text) : [];
+    return {
+      ok: true,
+      side: 'left',
+      invoiceNumber: base.invoiceNumber,
+      date: base.date,
+      randomCode: base.randomCode,
+      salesAmount: base.salesAmount,
+      totalAmount: base.totalAmount,
+      buyerId: base.buyerId,
+      sellerId: base.sellerId,
+      encoding: base.encoding,
+      recordedCount: Number(base.recordedCount) || 0,
+      totalCount: Number(base.totalCount) || 0,
+      items: items,
+      itemsDecoded: decoded.ok && (items.length > 0 || !base.itemPayload),
+      itemPayload: base.itemPayload,
+      itemBytes: base.itemBytes || null,
+      note: formatEInvoiceNote(items),
+      needsRightQr: (Number(base.recordedCount) || 0) > items.length,
+    };
+  }
+
+  function parseEInvoiceLeftQr(text, bytes) {
+    var raw = String(text || '').replace(/^\uFEFF/, '');
+    if (raw.indexOf('**') === 0) return { ok: false, error: 'right_qr' };
+    var fields = splitLeftQr(raw);
+    if (!fields) return { ok: false, error: 'bad_qr' };
+    var invoice = parseInvoiceNumber(fields.invoiceNumber);
+    var date = rocDateToIso(fields.rocDate);
+    var total = parseHexAmount(fields.totalHex);
+    if (!invoice.ok || !invoice.value || !date || total == null || total < 1) {
+      return { ok: false, error: 'bad_qr' };
+    }
+    var rest = parseLeftRest(fields.rest);
+    var itemBytes = null;
+    if (bytes && rest.encoding !== '2') {
+      var all = bytesFromBinary(bytes);
+      if (all && all.length > 77) {
+        // Item bytes start after the encoding flag and the colon that follows it.
+        var rawBytes = all;
+        var colonCount = 0;
+        var start = 77;
+        for (var i = 77; i < rawBytes.length; i++) {
+          if (rawBytes[i] === 58) {
+            colonCount += 1;
+            if (colonCount === 5) {
+              start = i + 1;
+              break;
+            }
+          }
+        }
+        itemBytes = Array.prototype.slice.call(rawBytes, start);
+      }
+    }
+    return finishEInvoiceParse({
+      invoiceNumber: invoice.value,
+      date: date,
+      randomCode: fields.randomCode,
+      salesAmount: parseHexAmount(fields.salesHex),
+      totalAmount: total,
+      buyerId: fields.buyerId,
+      sellerId: fields.sellerId,
+      encoding: rest.encoding,
+      recordedCount: rest.recordedCount,
+      totalCount: rest.totalCount,
+      itemPayload: rest.itemText,
+      itemBytes: itemBytes,
+    });
+  }
+
+  function applyEInvoiceRightQr(parsed, text, bytes) {
+    if (!parsed || !parsed.ok) return { ok: false, error: 'need_left_qr' };
+    var raw = String(text || '');
+    if (raw.indexOf('**') !== 0) return { ok: false, error: 'bad_qr' };
+    var payload = raw.slice(2);
+    var nextPayload = String(parsed.itemPayload || '') + payload;
+    var nextBytes = null;
+    if (parsed.encoding !== '2') {
+      var leftBytes = bytesFromBinary(parsed.itemBytes) || [];
+      var rightBytes = bytesFromBinary(bytes);
+      if (rightBytes && rightBytes.length > 2) {
+        nextBytes = Array.prototype.slice.call(leftBytes).concat(Array.prototype.slice.call(rightBytes, 2));
+      } else if (leftBytes.length) {
+        nextBytes = Array.prototype.slice.call(leftBytes);
+      }
+    }
+    return finishEInvoiceParse({
+      invoiceNumber: parsed.invoiceNumber,
+      date: parsed.date,
+      randomCode: parsed.randomCode,
+      salesAmount: parsed.salesAmount,
+      totalAmount: parsed.totalAmount,
+      buyerId: parsed.buyerId,
+      sellerId: parsed.sellerId,
+      encoding: parsed.encoding,
+      recordedCount: parsed.recordedCount,
+      totalCount: parsed.totalCount,
+      itemPayload: nextPayload,
+      itemBytes: nextBytes,
+    });
+  }
+
   return {
     ITEMS_HEADERS: ITEMS_HEADERS,
     USER_FIELDS: USER_FIELDS,
@@ -1808,6 +2155,12 @@ var Mnemosyne = (function () {
     fallbackLedgerCategory: fallbackLedgerCategory,
     reassignDeletedLedgerCategory: reassignDeletedLedgerCategory,
     hasLedgerCategory: hasLedgerCategory,
+    parseInvoiceNumber: parseInvoiceNumber,
+    findDuplicateInvoice: findDuplicateInvoice,
+    parseEInvoiceLeftQr: parseEInvoiceLeftQr,
+    applyEInvoiceRightQr: applyEInvoiceRightQr,
+    formatEInvoiceNote: formatEInvoiceNote,
+    guessLedgerCategory: guessLedgerCategory,
   };
 })();
 

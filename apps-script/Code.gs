@@ -873,6 +873,11 @@ function handleAddExpense_(body) {
     var categories = seedLedgerCategoriesIfEmpty_(sheets.categories, readLedgerCategories_(sheets.categories));
     var parsed = Mnemosyne.parseAddExpense(body, categories);
     if (!parsed.ok) return parsed;
+    var entries = loadLedgerRows_(sheets.ledger);
+    var duplicate = Mnemosyne.findDuplicateInvoice(expensesFromEntries_(entries), parsed.fields.invoiceNumber, '');
+    if (duplicate && !(body && body.allowDuplicateInvoice === true)) {
+      return { ok: false, error: 'duplicate_invoice', expense: duplicate };
+    }
     var expense = Mnemosyne.buildNewExpense(parsed.fields, now, Utilities.getUuid());
     writeExpenseRow_(sheets.ledger, sheets.ledger.getLastRow() + 1, expense);
     return { ok: true, expense: expense };
@@ -891,6 +896,10 @@ function handleUpdateExpense_(body) {
     if (!entry) return { ok: false, error: 'not_found' };
     var applied = Mnemosyne.applyExpenseUpdate(entry.expense, body, now, categories);
     if (!applied.ok) return applied;
+    var duplicate = Mnemosyne.findDuplicateInvoice(expensesFromEntries_(entries), applied.expense.invoiceNumber, id);
+    if (duplicate && !(body && body.allowDuplicateInvoice === true)) {
+      return { ok: false, error: 'duplicate_invoice', expense: duplicate };
+    }
     writeExpenseRow_(sheets.ledger, entry.rowNumber, applied.expense);
     return { ok: true, expense: applied.expense };
   });
