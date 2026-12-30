@@ -1406,6 +1406,13 @@ button.icon-btn[hidden] { display: none; }
   border-color: var(--accent);
 }
 
+/* 手機用左右滑切換收藏／記帳；滑鼠或寬螢幕才顯示切換鈕。 */
+@media (pointer: coarse) and (max-width: 699px) {
+  .screen-toggle {
+    display: none;
+  }
+}
+
 .ledger-month {
   display: flex;
   align-items: center;
