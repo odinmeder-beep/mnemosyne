@@ -337,6 +337,7 @@ var viewForm = document.getElementById('view-form');
 var viewSettings = document.getElementById('view-settings');
 var viewManage = document.getElementById('view-manage');
 var viewLedger = document.getElementById('view-ledger');
+var screenPager = document.getElementById('screen-pager');
 var screenToggle = document.getElementById('screen-toggle');
 var toggleBookmarks = document.getElementById('toggle-bookmarks');
 var toggleLedger = document.getElementById('toggle-ledger');
@@ -822,6 +823,10 @@ function setHeader() {
 }
 
 function setView(name) {
+  if (!pagerScrollSaved && (currentView === 'list' || currentView === 'ledger') && name !== currentView) {
+    saveMainScroll();
+  }
+  pagerScrollSaved = false;
   currentView = name;
   if (name !== 'form') viewList.hidden = name !== 'list';
   if (name === 'form') openDialog(viewForm);
@@ -830,6 +835,7 @@ function setView(name) {
   if (viewManage) viewManage.hidden = name !== 'manage';
   if (viewLedger) viewLedger.hidden = name !== 'ledger';
   setHeader();
+  if (name === 'list' || name === 'ledger') restoreMainScroll(name);
   if (name === 'list') restorePendingFocus();
 }
 
@@ -1867,6 +1873,7 @@ function showList() {
     renderFilterChips();
     renderResults();
     renderPendingBanner();
+    restoreMainScroll('list');
   }
   Promise.all([
     refreshItems(),
@@ -1877,6 +1884,7 @@ function showList() {
     renderFilterChips();
     renderResults();
     renderPendingBanner();
+    restoreMainScroll('list');
   }).catch(function (err) {
     if (token !== renderToken) return;
     setListLoading(false);
@@ -3270,6 +3278,11 @@ var editingExpenseId = null;
 var ledgerCatsOpen = false;
 var swipeStart = null;
 var swipeConsumed = false;
+var mainScroll = { list: 0, ledger: 0 };
+var pagerBusy = false;
+var pagerAnimTimer = null;
+var pagerScrollSaved = false;
+var scrollSaveFrozen = false;
 
 var ledgerMonthLabel = document.getElementById('ledger-month-label');
 var ledgerMonthTotal = document.getElementById('ledger-month-total');
@@ -3622,12 +3635,15 @@ function showLedger() {
   clearBanner();
   if (!ledgerLoaded) renderLedger();
   else renderLedger();
+  restoreMainScroll('ledger');
   refreshLedger().then(function () {
     if (token !== renderToken) return;
     renderLedger();
+    restoreMainScroll('ledger');
   }).catch(function (err) {
     if (token !== renderToken) return;
     renderLedger();
+    restoreMainScroll('ledger');
     if (!(err && err.code === 'network' && ledgerLoaded)) showBanner(err);
   });
 }
@@ -3899,37 +3915,228 @@ function dialogIsOpen() {
 function swipeBlockedTarget(target) {
   if (!target || !target.closest) return false;
   if (target.closest('.ledger-expense')) return false;
+  if (target.closest('.card') && !target.closest('button, .card-menu, .card-actions')) return false;
   return !!target.closest('button, a, input, textarea, select, label, dialog, .card-menu, .card-actions, .bulk-toolbar, .search-sticky');
+}
+
+function prefersReducedMotion() {
+  return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function saveMainScroll() {
+  if (currentView === 'list' || currentView === 'ledger') {
+    var y = window.scrollY || window.pageYOffset || 0;
+    if (y === 0 && mainScroll[currentView] > 0) return;
+    mainScroll[currentView] = y;
+  }
+}
+
+function restoreMainScroll(view) {
+  var y = mainScroll[view] || 0;
+  window.scrollTo(0, y);
+  requestAnimationFrame(function () { window.scrollTo(0, y); });
+}
+
+function paneFor(view) {
+  return view === 'ledger' ? viewLedger : viewList;
+}
+
+function preparePane(view) {
+  if (view === 'ledger') {
+    if (!ledgerLoaded) renderLedger();
+    else renderLedger();
+  } else if (itemsLoaded) {
+    renderResults();
+  }
+}
+
+function setPaneShift(view, px, animate) {
+  var pane = paneFor(view);
+  if (!pane) return;
+  pane.classList.toggle('is-sliding', !!animate);
+  pane.style.transform = 'translate3d(' + px + 'px,0,0)';
+}
+
+function clearPaneShift(view) {
+  var pane = paneFor(view);
+  if (!pane) return;
+  pane.classList.remove('is-sliding');
+  pane.style.transform = '';
+  pane.scrollTop = 0;
+}
+
+function beginPager(fromView, toView) {
+  if (!screenPager || pagerBusy) return false;
+  var liveY = window.scrollY || window.pageYOffset || 0;
+  var touchY = swipeStart && swipeStart.view === fromView ? (swipeStart.scrollY || 0) : 0;
+  if (liveY > 0) mainScroll[fromView] = liveY;
+  else if (touchY > 0) mainScroll[fromView] = touchY;
+  else if (!(mainScroll[fromView] > 0)) mainScroll[fromView] = 0;
+  pagerScrollSaved = true;
+  preparePane(toView);
+  var fromPane = paneFor(fromView);
+  var toPane = paneFor(toView);
+  var height = Math.max(fromPane.offsetHeight, window.innerHeight - screenPager.getBoundingClientRect().top);
+  screenPager.style.height = height + 'px';
+  screenPager.classList.add('is-switching');
+  fromPane.hidden = false;
+  toPane.hidden = false;
+  fromPane.scrollTop = mainScroll[fromView] || 0;
+  toPane.scrollTop = mainScroll[toView] || 0;
+  var width = screenPager.clientWidth || window.innerWidth;
+  setPaneShift(fromView, 0, false);
+  setPaneShift(toView, toView === 'ledger' ? width : -width, false);
+  return true;
+}
+
+function endPager(showView) {
+  if (screenPager) {
+    screenPager.classList.remove('is-switching');
+    screenPager.style.height = '';
+  }
+  clearPaneShift('list');
+  clearPaneShift('ledger');
+  pagerScrollSaved = true;
+  if (showView === 'ledger') {
+    if ((location.hash || '') !== '#/ledger') location.hash = '#/ledger';
+    else {
+      setView('ledger');
+      restoreMainScroll('ledger');
+    }
+  } else if (showView === 'list') {
+    if ((location.hash || '#/') !== '#/' && location.hash !== '#') location.hash = '#/';
+    else {
+      setView('list');
+      restoreMainScroll('list');
+    }
+  }
+  pagerBusy = false;
+  scrollSaveFrozen = false;
+}
+
+function animatePager(fromView, toView, complete) {
+  var width = (screenPager && screenPager.clientWidth) || window.innerWidth;
+  var done = function () {
+    if (pagerAnimTimer) {
+      clearTimeout(pagerAnimTimer);
+      pagerAnimTimer = null;
+    }
+    endPager(complete ? toView : fromView);
+  };
+  if (prefersReducedMotion()) {
+    done();
+    return;
+  }
+  pagerBusy = true;
+  if (complete) {
+    setPaneShift(fromView, toView === 'ledger' ? -width : width, true);
+    setPaneShift(toView, 0, true);
+  } else {
+    setPaneShift(fromView, 0, true);
+    setPaneShift(toView, toView === 'ledger' ? width : -width, true);
+  }
+  pagerAnimTimer = setTimeout(done, 260);
+}
+
+function switchMainScreen(toView) {
+  var fromView = currentView;
+  if (fromView !== 'list' && fromView !== 'ledger') {
+    location.hash = toView === 'ledger' ? '#/ledger' : '#/';
+    return;
+  }
+  if (fromView === toView || pagerBusy) return;
+  if (prefersReducedMotion() || !beginPager(fromView, toView)) {
+    location.hash = toView === 'ledger' ? '#/ledger' : '#/';
+    return;
+  }
+  animatePager(fromView, toView, true);
 }
 
 function bindScreenSwipe() {
   document.addEventListener('touchstart', function (event) {
     swipeConsumed = false;
+    if ((currentView === 'list' || currentView === 'ledger') && (window.scrollY || window.pageYOffset)) {
+      mainScroll[currentView] = window.scrollY || window.pageYOffset || 0;
+    }
+    scrollSaveFrozen = true;
+    if (pagerBusy) { swipeStart = null; return; }
     if (event.touches.length !== 1) { swipeStart = null; return; }
     if (dialogIsOpen() || selectionMode) { swipeStart = null; return; }
     if (currentView !== 'list' && currentView !== 'ledger') { swipeStart = null; return; }
     if (swipeBlockedTarget(event.target)) { swipeStart = null; return; }
-    swipeStart = { x: event.touches[0].clientX, y: event.touches[0].clientY, view: currentView };
+    swipeStart = {
+      x: event.touches[0].clientX,
+      y: event.touches[0].clientY,
+      view: currentView,
+      lock: '',
+      dragging: false,
+      lastX: event.touches[0].clientX,
+      lastT: Date.now(),
+      vx: 0,
+      scrollY: window.scrollY || window.pageYOffset || 0,
+    };
   }, { passive: true });
-  document.addEventListener('touchend', function (event) {
-    if (!swipeStart) return;
-    var touch = event.changedTouches[0];
-    var dx = touch.clientX - swipeStart.x;
-    var dy = touch.clientY - swipeStart.y;
-    var view = swipeStart.view;
-    swipeStart = null;
-    if (Math.abs(dx) < 72) return;
-    if (Math.abs(dx) < Math.abs(dy) * 1.35) return;
-    if (view === 'list' && dx < 0) {
-      swipeConsumed = true;
-      setTimeout(function () { swipeConsumed = false; }, 400);
-      location.hash = '#/ledger';
-    } else if (view === 'ledger' && dx > 0) {
-      swipeConsumed = true;
-      setTimeout(function () { swipeConsumed = false; }, 400);
-      location.hash = '#/';
+
+  document.addEventListener('touchmove', function (event) {
+    if (!swipeStart || event.touches.length !== 1) return;
+    var x = event.touches[0].clientX;
+    var y = event.touches[0].clientY;
+    var dx = x - swipeStart.x;
+    var dy = y - swipeStart.y;
+    if (!swipeStart.lock) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      swipeStart.lock = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+      if (swipeStart.lock === 'x') {
+        var allowed = (swipeStart.view === 'list' && dx < 0) || (swipeStart.view === 'ledger' && dx > 0);
+        if (!allowed) {
+          swipeStart.lock = 'y';
+          return;
+        }
+        swipeStart.toView = swipeStart.view === 'list' ? 'ledger' : 'list';
+        if (!beginPager(swipeStart.view, swipeStart.toView)) {
+          swipeStart = null;
+          return;
+        }
+        swipeStart.dragging = true;
+        clearTimeout(longPressTimer);
+      }
     }
-  }, { passive: true });
+    if (swipeStart.lock !== 'x' || !swipeStart.dragging) return;
+    event.preventDefault();
+    var now = Date.now();
+    var dt = Math.max(1, now - swipeStart.lastT);
+    swipeStart.vx = (x - swipeStart.lastX) / dt;
+    swipeStart.lastX = x;
+    swipeStart.lastT = now;
+    var width = (screenPager && screenPager.clientWidth) || window.innerWidth;
+    var shift = swipeStart.view === 'list' ? Math.min(0, dx) : Math.max(0, dx);
+    if (shift > width) shift = width;
+    if (shift < -width) shift = -width;
+    setPaneShift(swipeStart.view, shift, false);
+    setPaneShift(swipeStart.toView, (swipeStart.toView === 'ledger' ? width : -width) + shift, false);
+  }, { passive: false });
+
+  function finishSwipe(event) {
+    if (!swipeStart) {
+      scrollSaveFrozen = false;
+      return;
+    }
+    var state = swipeStart;
+    swipeStart = null;
+    if (!state.dragging) return;
+    var touch = event.changedTouches && event.changedTouches[0];
+    var dx = touch ? touch.clientX - state.x : 0;
+    var width = (screenPager && screenPager.clientWidth) || window.innerWidth;
+    var flicked = state.view === 'list' ? state.vx < -0.45 : state.vx > 0.45;
+    var far = Math.abs(dx) > width / 3;
+    var complete = far || flicked;
+    swipeConsumed = true;
+    setTimeout(function () { swipeConsumed = false; }, 400);
+    animatePager(state.view, state.toView, complete);
+  }
+
+  document.addEventListener('touchend', finishSwipe, { passive: true });
+  document.addEventListener('touchcancel', finishSwipe, { passive: true });
   document.addEventListener('click', function (event) {
     if (!swipeConsumed) return;
     swipeConsumed = false;
@@ -3938,8 +4145,8 @@ function bindScreenSwipe() {
   }, true);
 }
 
-if (toggleBookmarks) toggleBookmarks.addEventListener('click', function () { location.hash = '#/'; });
-if (toggleLedger) toggleLedger.addEventListener('click', function () { location.hash = '#/ledger'; });
+if (toggleBookmarks) toggleBookmarks.addEventListener('click', function () { switchMainScreen('list'); });
+if (toggleLedger) toggleLedger.addEventListener('click', function () { switchMainScreen('ledger'); });
 if (ledgerAddBtn) ledgerAddBtn.addEventListener('click', function () { openExpenseForm(null); });
 if (ledgerPrevMonth) ledgerPrevMonth.addEventListener('click', function () {
   ledgerMonth = shiftMonth(ledgerMonth, -1);
@@ -4164,6 +4371,16 @@ if (scanGalleryBtn && scanFile) {
     });
   });
 }
+
+window.addEventListener('scroll', function () {
+  if (pagerBusy || scrollSaveFrozen) return;
+  if (screenPager && screenPager.classList.contains('is-switching')) return;
+  if (currentView === 'list' || currentView === 'ledger') {
+    var y = window.scrollY || window.pageYOffset || 0;
+    if (y === 0 && mainScroll[currentView] > 0 && (pagerBusy || scrollSaveFrozen)) return;
+    mainScroll[currentView] = y;
+  }
+}, { passive: true });
 
 bindScreenSwipe();
 
