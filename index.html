@@ -59,7 +59,8 @@
       <button type="button" id="toggle-ledger" class="ghost" aria-pressed="false">記帳</button>
     </div>
 
-    <section id="view-list" hidden>
+    <div id="screen-pager" class="screen-pager">
+    <section id="view-list" class="screen-pane" hidden>
       <div id="list-tools" hidden>
         <div class="search-sticky">
           <input id="search" type="search" placeholder="搜尋標題、摘要、備註、分類或標籤" autocomplete="off" enterkeyhint="search" aria-label="搜尋標題、摘要、備註、分類或標籤">
@@ -97,7 +98,7 @@
       <button type="button" id="show-more" class="ghost show-more" hidden>顯示更多</button>
     </section>
 
-    <section id="view-ledger" hidden>
+    <section id="view-ledger" class="screen-pane" hidden>
       <div class="ledger-month">
         <button type="button" id="ledger-prev-month" class="ghost" aria-label="上一個月">上個月</button>
         <h2 id="ledger-month-label">本月</h2>
@@ -124,6 +125,7 @@
         <div id="ledger-cat-list" class="manage-list"></div>
       </div>
     </section>
+    </div>
 
     <div id="bulk-toolbar" class="bulk-toolbar" hidden>
       <p id="bulk-selected-count">已選 0 則</p>
